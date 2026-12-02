@@ -12,7 +12,7 @@ import {
   Search,
   Upload,
 } from 'lucide-react';
-import type { DriveFileItem } from '../types/automind';
+import type { DriveFileItem, ProjectProfile } from '../types/automind';
 import { formatBytes } from '../utils/appQuantizer';
 import { isZipFileItem } from '../utils/zipExtractor';
 import { GoogleSignInButton } from './GoogleSignInButton';
@@ -23,6 +23,12 @@ interface FolderCrumb {
 }
 
 interface DriveLocatorViewProps {
+  profiles: ProjectProfile[];
+  activeProfile: ProjectProfile;
+  onSelectProfile: (profileId: string) => void;
+  customKeywordsText: string;
+  onCustomKeywordsTextChange: (val: string) => void;
+  onApplyCustomKeywords: () => void;
   isAuthenticated: boolean;
   isLoggingIn: boolean;
   onSignIn: () => void;
@@ -76,6 +82,12 @@ function formatDate(iso?: string): string {
 }
 
 export function DriveLocatorView({
+  profiles,
+  activeProfile,
+  onSelectProfile,
+  customKeywordsText,
+  onCustomKeywordsTextChange,
+  onApplyCustomKeywords,
   isAuthenticated,
   isLoggingIn,
   onSignIn,
@@ -166,12 +178,12 @@ export function DriveLocatorView({
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 lg:flex-row lg:items-end lg:justify-between">
         <div className="max-w-2xl">
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            Locate Automaton Mesh &amp; AutoMind Pieces
+            Locate Project Pieces &amp; ZIP Archives
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Scan your Google Drive for Automaton Mesh and AutoMind files, folders, or{' '}
-            <span className="font-mono text-slate-800">.zip</span> archives—or drop local files and
-            zips directly—to assemble a single coherent AutoMind application.
+            Scan Google Drive using customizable project keywords, open folders, or drop local{' '}
+            <span className="font-mono text-slate-800">.zip</span> archives. Assumed metadata is
+            automatically separated without deleting anything.
           </p>
         </div>
 
@@ -192,7 +204,7 @@ export function DriveLocatorView({
           <button
             type="button"
             onClick={() => localFileInputRef.current?.click()}
-            className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[42px] md:min-h-0 items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Upload className="h-4 w-4 text-slate-500" />
             Import Local Files / .zip
@@ -201,7 +213,7 @@ export function DriveLocatorView({
             <button
               type="button"
               onClick={onGoToAssembler}
-              className="inline-flex items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[42px] md:min-h-0 items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
             >
               <Layers className="h-4 w-4" />
               Open Assembler ({assembledCount})
@@ -209,6 +221,59 @@ export function DriveLocatorView({
           )}
         </div>
       </div>
+
+      {/* Generalized Project Profile & Keyword Config Bar */}
+      <section className="rounded-lg border border-slate-200 bg-white p-4">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
+              Project Preset:
+            </span>
+            <div className="inline-flex flex-wrap rounded-md bg-slate-100 p-1 gap-1">
+              {profiles.map((prof) => (
+                <button
+                  key={prof.id}
+                  type="button"
+                  onClick={() => onSelectProfile(prof.id)}
+                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    activeProfile.id === prof.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {prof.name}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              onApplyCustomKeywords();
+            }}
+            className="flex flex-1 lg:max-w-md items-center gap-2"
+          >
+            <label htmlFor="profile-keywords-input" className="sr-only">
+              Auto-locate keywords
+            </label>
+            <input
+              id="profile-keywords-input"
+              type="text"
+              value={customKeywordsText}
+              onChange={(e) => onCustomKeywordsTextChange(e.target.value)}
+              placeholder="Keywords: automaton, mesh, automind..."
+              className="min-w-0 flex-1 min-h-[38px] rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="min-h-[38px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              Scan Keywords
+            </button>
+          </form>
+        </div>
+      </section>
 
       {/* Google Drive Auth Gate if not connected */}
       {!isAuthenticated ? (

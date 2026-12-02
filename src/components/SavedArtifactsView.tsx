@@ -1,4 +1,4 @@
-import { ExternalLink, RefreshCw } from 'lucide-react';
+import { ExternalLink, HardDriveUpload, RefreshCw, RotateCcw } from 'lucide-react';
 import type { DriveFileItem } from '../types/automind';
 import { formatBytes } from '../utils/appQuantizer';
 import { GoogleSignInButton } from './GoogleSignInButton';
@@ -11,6 +11,10 @@ interface SavedArtifactsViewProps {
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
+  hasWorkspacePieces: boolean;
+  onRequestSaveWorkspaceToDrive: () => void;
+  onRestoreWorkspaceFromDrive: (file: DriveFileItem) => void;
+  restoringFileId: string | null;
 }
 
 export function SavedArtifactsView({
@@ -21,6 +25,10 @@ export function SavedArtifactsView({
   loading,
   error,
   onRefresh,
+  hasWorkspacePieces,
+  onRequestSaveWorkspaceToDrive,
+  onRestoreWorkspaceFromDrive,
+  restoringFileId,
 }: SavedArtifactsViewProps) {
   return (
     <div className="space-y-8">
@@ -30,20 +38,32 @@ export function SavedArtifactsView({
             Saved Drive Artifacts &amp; Quantization Guide
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Review assembled AutoMind apps and quantized packages saved to your Google Drive, and
-            see how app quantization works in practice.
+            Your active workspace is auto-saved locally in this browser. Sign in to also back up or
+            restore full workspace snapshots and quantized packages from Google Drive.
           </p>
         </div>
         {isAuthenticated && (
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh Saved Files
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {hasWorkspacePieces && (
+              <button
+                type="button"
+                onClick={onRequestSaveWorkspaceToDrive}
+                className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+              >
+                <HardDriveUpload className="h-3.5 w-3.5" />
+                Back Up Workspace to Drive
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              className="inline-flex min-h-[40px] sm:min-h-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh Saved Files
+            </button>
+          </div>
         )}
       </div>
 
@@ -51,15 +71,15 @@ export function SavedArtifactsView({
       <section className="rounded-lg border border-slate-200 bg-white">
         <div className="border-b border-slate-200 px-5 py-3.5">
           <h2 className="text-sm font-semibold text-slate-900">
-            Artifacts Saved to Google Drive
+            Artifacts &amp; Workspace Snapshots Saved to Google Drive
           </h2>
         </div>
 
         {!isAuthenticated ? (
           <div className="px-6 py-10 text-center space-y-4">
             <p className="text-sm text-slate-600">
-              Sign in with Google to view AutoMind bundles and quantized packages saved to your
-              Google Drive.
+              Sign in with Google to view or restore workspace snapshots, assembled bundles, and
+              quantized packages saved to your Google Drive.
             </p>
             <GoogleSignInButton
               onClick={onSignIn}
@@ -79,37 +99,53 @@ export function SavedArtifactsView({
           <div className="px-6 py-10 text-center">
             <p className="text-sm font-medium text-slate-900">No artifacts saved to Drive yet</p>
             <p className="mt-1 text-xs text-slate-500">
-              Use "Save to Drive" from the Mesh Assembler or App Quantizer to store your assembled
-              or quantized AutoMind outputs in Google Drive.
+              Use &ldquo;Back Up Workspace to Drive&rdquo; or &ldquo;Save to Drive&rdquo; from the
+              Mesh Assembler or App Quantizer to store your work in Google Drive.
             </p>
           </div>
         ) : (
           <>
             <div className="divide-y divide-slate-100 md:hidden">
-              {artifacts.map((file) => (
-                <div key={file.id} className="p-4 space-y-2">
-                  <div className="font-mono text-xs font-medium text-slate-900 break-all">
-                    {file.name}
+              {artifacts.map((file) => {
+                const isWorkspace = file.name.toLowerCase().endsWith('.workspace.json');
+                return (
+                  <div key={file.id} className="p-4 space-y-2">
+                    <div className="font-mono text-xs font-medium text-slate-900 break-all">
+                      {file.name}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                      <span className="truncate">{file.mimeType}</span>
+                      <span className="font-mono tabular-nums shrink-0">
+                        {file.size ? formatBytes(file.size) : '—'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {isWorkspace && (
+                        <button
+                          type="button"
+                          onClick={() => onRestoreWorkspaceFromDrive(file)}
+                          disabled={restoringFileId === file.id}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-blue-600 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          {restoringFileId === file.id ? 'Restoring...' : 'Restore Workspace'}
+                        </button>
+                      )}
+                      {file.webViewLink && (
+                        <a
+                          href={file.webViewLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-blue-700 hover:underline"
+                        >
+                          Open in Drive
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                    <span className="truncate">{file.mimeType}</span>
-                    <span className="font-mono tabular-nums shrink-0">
-                      {file.size ? formatBytes(file.size) : '—'}
-                    </span>
-                  </div>
-                  {file.webViewLink && (
-                    <a
-                      href={file.webViewLink}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-blue-700 hover:underline"
-                    >
-                      Open in Drive
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
             <div className="hidden md:block overflow-x-auto">
               <table className="w-full border-collapse text-left text-sm">
@@ -118,36 +154,52 @@ export function SavedArtifactsView({
                     <th className="px-5 py-2.5">File Name</th>
                     <th className="px-3 py-2.5">Format</th>
                     <th className="px-3 py-2.5 text-right">Size</th>
-                    <th className="px-5 py-2.5 text-right">Drive Link</th>
+                    <th className="px-5 py-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {artifacts.map((file) => (
-                    <tr key={file.id} className="h-11 hover:bg-slate-50/80">
-                      <td className="px-5 py-2 font-mono text-xs font-medium text-slate-900">
-                        {file.name}
-                      </td>
-                      <td className="px-3 py-2 text-xs text-slate-500">{file.mimeType}</td>
-                      <td className="px-3 py-2 text-right font-mono text-xs tabular-nums text-slate-600">
-                        {file.size ? formatBytes(file.size) : '—'}
-                      </td>
-                      <td className="px-5 py-2 text-right">
-                        {file.webViewLink ? (
-                          <a
-                            href={file.webViewLink}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
-                          >
-                            Open in Drive
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        ) : (
-                          <span className="text-xs text-slate-400">—</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {artifacts.map((file) => {
+                    const isWorkspace = file.name.toLowerCase().endsWith('.workspace.json');
+                    return (
+                      <tr key={file.id} className="h-11 hover:bg-slate-50/80">
+                        <td className="px-5 py-2 font-mono text-xs font-medium text-slate-900">
+                          {file.name}
+                        </td>
+                        <td className="px-3 py-2 text-xs text-slate-500">{file.mimeType}</td>
+                        <td className="px-3 py-2 text-right font-mono text-xs tabular-nums text-slate-600">
+                          {file.size ? formatBytes(file.size) : '—'}
+                        </td>
+                        <td className="px-5 py-2 text-right">
+                          <div className="inline-flex items-center gap-3">
+                            {isWorkspace && (
+                              <button
+                                type="button"
+                                onClick={() => onRestoreWorkspaceFromDrive(file)}
+                                disabled={restoringFileId === file.id}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 hover:text-teal-900 disabled:opacity-50 whitespace-nowrap"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                                {restoringFileId === file.id ? 'Restoring...' : 'Restore'}
+                              </button>
+                            )}
+                            {file.webViewLink ? (
+                              <a
+                                href={file.webViewLink}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
+                              >
+                                Open in Drive
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            ) : (
+                              <span className="text-xs text-slate-400">—</span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

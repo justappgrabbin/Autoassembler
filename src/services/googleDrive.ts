@@ -55,17 +55,25 @@ function normalizeFile(raw: Record<string, unknown>, matchReason?: string): Driv
 }
 
 /**
- * Automatically searches Google Drive for files and folders related to
- * "Automaton Mesh" and "AutoMind" (by name and full text).
+ * Automatically searches Google Drive for files and folders matching the active
+ * project profile's keywords (defaults to Automaton Mesh & AutoMind).
  */
 export async function locateAutomatonAndAutoMindFiles(
-  accessToken: string
+  accessToken: string,
+  customKeywords?: string[]
 ): Promise<DriveFileItem[]> {
-  const nameTerms = ['automaton', 'mesh', 'automind', 'auto mind', 'auto-mind', 'auto_mind'];
-  const nameClause = nameTerms.map((t) => `name contains '${t}'`).join(' or ');
-  const fullTextClause = `fullText contains 'automaton mesh' or fullText contains 'automind'`;
+  const defaultTerms = ['automaton', 'mesh', 'automind', 'auto mind', 'auto-mind', 'auto_mind'];
+  const rawTerms =
+    customKeywords && customKeywords.length > 0
+      ? customKeywords.map((k) => k.trim()).filter((k) => k.length > 0)
+      : defaultTerms;
+  const safeTerms = rawTerms.map((t) => t.replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
 
-  const q = `trashed = false and (${nameClause} or ${fullTextClause})`;
+  const nameClause = safeTerms.map((t) => `name contains '${t}'`).join(' or ');
+  const fullTextTerms = safeTerms.slice(0, 3);
+  const fullTextClause = fullTextTerms.map((t) => `fullText contains '${t}'`).join(' or ');
+
+  const q = `trashed = false and (${nameClause}${fullTextClause ? ` or ${fullTextClause}` : ''})`;
   const params = new URLSearchParams({
     q,
     fields: FILE_FIELDS,
@@ -81,16 +89,8 @@ export async function locateAutomatonAndAutoMindFiles(
 
   return files.map((file) => {
     const lowerName = String(file.name ?? '').toLowerCase();
-    let matchReason = 'Content match';
-    if (lowerName.includes('automaton') && lowerName.includes('mesh')) {
-      matchReason = 'Automaton Mesh match';
-    } else if (lowerName.includes('automind') || lowerName.includes('auto mind') || lowerName.includes('auto-mind') || lowerName.includes('auto_mind')) {
-      matchReason = 'AutoMind match';
-    } else if (lowerName.includes('automaton')) {
-      matchReason = 'Automaton name match';
-    } else if (lowerName.includes('mesh')) {
-      matchReason = 'Mesh name match';
-    }
+    const matchedTerm = rawTerms.find((term) => lowerName.includes(term.toLowerCase()));
+    const matchReason = matchedTerm ? `Matched "${matchedTerm}"` : 'Content match';
     return normalizeFile(file, matchReason);
   });
 }

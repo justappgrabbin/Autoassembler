@@ -1,18 +1,21 @@
 import JSZip from 'jszip';
-import type { DriveFileItem, MeshPiece } from '../types/automind';
+import type { DriveFileItem, MeshPiece, SkippedArchiveEntry } from '../types/automind';
 import { createMeshPiece } from './meshAssembler';
 
-const IGNORED_PATH_SEGMENTS = [
-  '__macosx/',
+const DEPENDENCY_SEGMENTS = [
   'node_modules/',
   '.git/',
   '.svn/',
   '__pycache__/',
   '.next/',
   '.cache/',
+  'dist/',
+  'build/',
+  '.turbo/',
 ];
 
-const IGNORED_FILENAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
+const SYSTEM_SEGMENTS = ['__macosx/'];
+const SYSTEM_FILENAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini']);
 
 const TEXT_EXTENSIONS = new Set([
   'ts',
@@ -66,9 +69,13 @@ const TEXT_EXTENSIONS = new Set([
   'proto',
   'graphql',
   'gql',
+  'gitignore',
+  'npmrc',
+  'prettierrc',
+  'eslintrc',
 ]);
 
-const MAX_FILES_PER_ZIP = 150;
+const MAX_FILES_PER_ZIP = 180;
 const MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
 
 export function isZipFileItem(file: { name: string; mimeType?: string }): boolean {
@@ -119,24 +126,31 @@ function guessMimeType(filePath: string): string {
   }
 }
 
-function shouldSkipZipEntry(entryPath: string): boolean {
+function detectSkipReason(
+  entryPath: string
+): { reason: SkippedArchiveEntry['reason']; detail: string } | null {
   const normalized = entryPath.replace(/\\/g, '/').toLowerCase();
-  for (const segment of IGNORED_PATH_SEGMENTS) {
-    if (normalized.startsWith(segment) || normalized.includes(`/${segment}`)) {
-      return true;
+  const baseName = normalized.split('/').pop() ?? '';
+
+  for (const seg of SYSTEM_SEGMENTS) {
+    if (normalized.startsWith(seg) || normalized.includes(`/${seg}`)) {
+      return { reason: 'system-file', detail: 'macOS archive metadata folder' };
     }
   }
-  const baseName = normalized.split('/').pop() ?? '';
-  if (!baseName || IGNORED_FILENAMES.has(baseName)) {
-    return true;
+  if (!baseName || SYSTEM_FILENAMES.has(baseName)) {
+    return { reason: 'system-file', detail: 'OS hidden metadata file' };
   }
-  return false;
+  for (const seg of DEPENDENCY_SEGMENTS) {
+    if (normalized.startsWith(seg) || normalized.includes(`/${seg}`)) {
+      return { reason: 'dependency-folder', detail: `Build or dependency folder (${seg.replace('/', '')})` };
+    }
+  }
+  return null;
 }
 
 function isLikelyTextBuffer(bytes: Uint8Array, ext: string): boolean {
   if (TEXT_EXTENSIONS.has(ext)) return true;
   if (bytes.length === 0) return true;
-  // Inspect first 1024 bytes for null bytes or high ratio of control bytes
   const sampleLen = Math.min(bytes.length, 1024);
   let nonPrintable = 0;
   for (let i = 0; i < sampleLen; i++) {
@@ -152,12 +166,14 @@ function isLikelyTextBuffer(bytes: Uint8Array, ext: string): boolean {
 export interface ZipExtractionResult {
   pieces: MeshPiece[];
   skippedCount: number;
+  skippedEntries: SkippedArchiveEntry[];
   truncated: boolean;
 }
 
 /**
- * Extracts all readable Automaton Mesh / AutoMind source, config, and doc files from a ZIP archive.
- * Strips common single top-level wrapper folders so file paths remain concise and readable.
+ * Extracts all readable source, screen, config, and metadata files from a ZIP archive,
+ * while keeping a complete lossless ledger of any skipped binary/system entries so nothing
+ * disappears unseen.
  */
 export async function extractPiecesFromZipBuffer(
   buffer: ArrayBuffer,
@@ -169,45 +185,83 @@ export async function extractPiecesFromZipBuffer(
   const zip = await JSZip.loadAsync(buffer);
   const allEntries = Object.values(zip.files).filter((entry) => !entry.dir);
 
-  // Detect if every non-ignored entry shares a single root folder (e.g. "automind-main/...")
-  const validEntries = allEntries.filter((e) => !shouldSkipZipEntry(e.name));
+  const skippedEntries: SkippedArchiveEntry[] = [];
+  const candidateEntries: typeof allEntries = [];
+
+  for (const entry of allEntries) {
+    const skip = detectSkipReason(entry.name);
+    if (skip) {
+      skippedEntries.push({
+        id: `skip_${archiveId}_${entry.name}`,
+        archiveName,
+        path: entry.name,
+        size: 0,
+        reason: skip.reason,
+        detail: skip.detail,
+      });
+    } else {
+      candidateEntries.push(entry);
+    }
+  }
+
+  // Strip a single shared top-level wrapper folder (e.g., "automind-main/...")
   let commonRootPrefix = '';
-  if (validEntries.length > 0) {
-    const firstParts = validEntries[0].name.split('/');
+  if (candidateEntries.length > 0) {
+    const firstParts = candidateEntries[0].name.split('/');
     if (firstParts.length > 1) {
       const candidate = `${firstParts[0]}/`;
-      if (validEntries.every((e) => e.name.startsWith(candidate))) {
+      if (candidateEntries.every((e) => e.name.startsWith(candidate))) {
         commonRootPrefix = candidate;
       }
     }
   }
 
   const pieces: MeshPiece[] = [];
-  let skippedCount = allEntries.length - validEntries.length;
   let truncated = false;
   const decoder = new TextDecoder('utf-8', { fatal: false });
 
-  for (const entry of validEntries) {
-    if (pieces.length >= MAX_FILES_PER_ZIP) {
-      truncated = true;
-      skippedCount += 1;
-      continue;
-    }
-
+  for (const entry of candidateEntries) {
     const relativePath = commonRootPrefix
       ? entry.name.slice(commonRootPrefix.length)
       : entry.name;
-    const ext = relativePath.split('.').pop()?.toLowerCase() ?? '';
 
+    if (pieces.length >= MAX_FILES_PER_ZIP) {
+      truncated = true;
+      skippedEntries.push({
+        id: `skip_${archiveId}_${relativePath}`,
+        archiveName,
+        path: relativePath,
+        size: 0,
+        reason: 'limit-reached',
+        detail: `Exceeds ${MAX_FILES_PER_ZIP}-file per-archive safety limit`,
+      });
+      continue;
+    }
+
+    const ext = relativePath.split('.').pop()?.toLowerCase() ?? '';
     const rawBytes = await entry.async('uint8array');
 
     if (rawBytes.byteLength > MAX_SINGLE_FILE_BYTES) {
-      skippedCount += 1;
+      skippedEntries.push({
+        id: `skip_${archiveId}_${relativePath}`,
+        archiveName,
+        path: relativePath,
+        size: rawBytes.byteLength,
+        reason: 'oversized',
+        detail: 'File larger than 2 MB text inspection limit',
+      });
       continue;
     }
 
     if (!isLikelyTextBuffer(rawBytes, ext)) {
-      skippedCount += 1;
+      skippedEntries.push({
+        id: `skip_${archiveId}_${relativePath}`,
+        archiveName,
+        path: relativePath,
+        size: rawBytes.byteLength,
+        reason: 'binary-asset',
+        detail: ext ? `Binary asset (.${ext})` : 'Binary file',
+      });
       continue;
     }
 
@@ -222,8 +276,15 @@ export async function extractPiecesFromZipBuffer(
       matchReason: `From ${archiveName}`,
     };
 
-    pieces.push(createMeshPiece(item, content, startingOrder + pieces.length));
+    const piece = createMeshPiece(item, content, startingOrder + pieces.length);
+    piece.archiveOrigin = archiveName;
+    pieces.push(piece);
   }
 
-  return { pieces, skippedCount, truncated };
+  return {
+    pieces,
+    skippedCount: skippedEntries.length,
+    skippedEntries,
+    truncated,
+  };
 }

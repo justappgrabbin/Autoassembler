@@ -26,13 +26,28 @@ import {
   uploadArtifactToDrive,
 } from './services/googleDrive';
 import { extractPiecesFromZipBuffer, isZipFileItem } from './utils/zipExtractor';
+import { applyUniformFunction } from './utils/uniformizer';
+import {
+  generateSuggestedLayout,
+  reconcileSuggestedLayout,
+} from './utils/autoAssembler';
+import {
+  clearWorkspaceSnapshot,
+  loadWorkspaceSnapshot,
+  saveWorkspaceSnapshot,
+} from './utils/workspacePersistence';
 import type {
   DriveFileItem,
   MeshEdge,
   MeshLayer,
   MeshPiece,
   PendingDriveWrite,
+  PersistedWorkspaceSnapshot,
+  PieceRole,
   QuantizationOptions,
+  SkippedArchiveEntry,
+  SuggestedLayoutConfig,
+  UniformizationReport,
 } from './types/automind';
 import {
   assembleCoherentAutoMindApp,
@@ -41,6 +56,7 @@ import {
   createMeshPiece,
   extractSymbols,
   layoutPiecesOnCanvas,
+  PROJECT_PROFILES,
 } from './utils/meshAssembler';
 import { DriveConfirmModal } from './components/DriveConfirmModal';
 import { DriveLocatorView } from './components/DriveLocatorView';
@@ -85,10 +101,40 @@ export default function App() {
   const [importProgress, setImportProgress] = useState<string | null>(null);
   const [importedArchiveIds, setImportedArchiveIds] = useState<Set<string>>(new Set());
 
-  // Mesh Assembler state
+  // Generalized Project Profile state (defaults to AutoMind & Automaton Mesh)
+  const [activeProfileId, setActiveProfileId] = useState<string>(PROJECT_PROFILES[0].id);
+  const [customKeywordsText, setCustomKeywordsText] = useState<string>(
+    PROJECT_PROFILES[0].keywords.join(', ')
+  );
+
+  // Mesh Assembler & Auto-Assembler state
   const [appName, setAppName] = useState('AutoMind');
   const [pieces, setPieces] = useState<MeshPiece[]>([]);
+  const [skippedArchiveEntries, setSkippedArchiveEntries] = useState<SkippedArchiveEntry[]>([]);
   const [customEdges, setCustomEdges] = useState<MeshEdge[]>([]);
+  const [customSuggestedLayout, setCustomSuggestedLayout] =
+    useState<SuggestedLayoutConfig | null>(null);
+  const [uniformReport, setUniformReport] = useState<UniformizationReport | null>(null);
+  const [preUniformSnapshot, setPreUniformSnapshot] = useState<MeshPiece[] | null>(null);
+
+  // Local browser persistence state (IndexedDB)
+  const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [restoringDriveFileId, setRestoringDriveFileId] = useState<string | null>(null);
+
+  const activeProfile = useMemo(
+    () => PROJECT_PROFILES.find((p) => p.id === activeProfileId) ?? PROJECT_PROFILES[0],
+    [activeProfileId]
+  );
+
+  const activeKeywords = useMemo(
+    () =>
+      customKeywordsText
+        .split(',')
+        .map((k) => k.trim())
+        .filter((k) => k.length > 0),
+    [customKeywordsText]
+  );
 
   // App Quantizer state
   const [quantOptions, setQuantOptions] = useState<QuantizationOptions>({
@@ -147,13 +193,17 @@ export default function App() {
         search?: string;
         folderId?: string;
         filter?: 'all' | 'folders' | 'archives' | 'code' | 'docs';
+        keywordsOverride?: string[];
       }
     ) => {
       setDriveLoading(true);
       setDriveError(null);
       try {
         if (mode === 'auto') {
-          const located = await locateAutomatonAndAutoMindFiles(token);
+          const located = await locateAutomatonAndAutoMindFiles(
+            token,
+            opts?.keywordsOverride ?? activeKeywords
+          );
           setDriveFiles(located);
         } else {
           const { files } = await listDriveFiles(token, {
@@ -173,7 +223,7 @@ export default function App() {
         setDriveLoading(false);
       }
     },
-    [handleAuthExpiry]
+    [handleAuthExpiry, activeKeywords]
   );
 
   const loadSavedDriveArtifacts = useCallback(
@@ -249,6 +299,88 @@ export default function App() {
     [appName, pieces, customEdges]
   );
 
+  const suggestedLayout = useMemo(
+    () => reconcileSuggestedLayout(customSuggestedLayout, pieces, assembledApp.edges),
+    [customSuggestedLayout, pieces, assembledApp.edges]
+  );
+
+  // Restore saved workspace from IndexedDB on initial mount
+  useEffect(() => {
+    let active = true;
+    loadWorkspaceSnapshot()
+      .then((snapshot) => {
+        if (!active) return;
+        if (snapshot) {
+          setAppName(snapshot.appName || 'AutoMind');
+          if (snapshot.activeProfileId) setActiveProfileId(snapshot.activeProfileId);
+          if (snapshot.customKeywordsText) setCustomKeywordsText(snapshot.customKeywordsText);
+          setPieces(snapshot.pieces);
+          setSkippedArchiveEntries(snapshot.skippedArchiveEntries ?? []);
+          setCustomEdges(snapshot.customEdges ?? []);
+          setCustomSuggestedLayout(snapshot.suggestedLayout ?? null);
+          setUniformReport(snapshot.uniformReport ?? null);
+          if (snapshot.quantOptions) setQuantOptions(snapshot.quantOptions);
+          if (snapshot.savedAt) setLastSavedAt(snapshot.savedAt);
+          if (snapshot.pieces.length > 0) {
+            setSection(snapshot.lastSection === 'locator' ? 'assembler' : snapshot.lastSection);
+            showNotice(
+              `Restored your saved workspace (${snapshot.pieces.length} piece${
+                snapshot.pieces.length === 1 ? '' : 's'
+              }).`
+            );
+          }
+        }
+      })
+      .finally(() => {
+        if (active) setWorkspaceHydrated(true);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [showNotice]);
+
+  // Debounced auto-save to IndexedDB whenever workspace state changes
+  useEffect(() => {
+    if (!workspaceHydrated) return;
+    const timer = window.setTimeout(() => {
+      const savedAt = new Date().toISOString();
+      const snapshot: PersistedWorkspaceSnapshot = {
+        version: 1,
+        savedAt,
+        appName,
+        activeProfileId,
+        customKeywordsText,
+        lastSection: section,
+        pieces,
+        skippedArchiveEntries,
+        customEdges,
+        suggestedLayout: customSuggestedLayout,
+        uniformReport,
+        quantOptions,
+      };
+      saveWorkspaceSnapshot(snapshot)
+        .then(() => setLastSavedAt(savedAt))
+        .catch(() => {
+          // Ignore storage quota issues silently so editing is never interrupted
+        });
+    }, 400);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    workspaceHydrated,
+    appName,
+    activeProfileId,
+    customKeywordsText,
+    section,
+    pieces,
+    skippedArchiveEntries,
+    customEdges,
+    customSuggestedLayout,
+    uniformReport,
+    quantOptions,
+  ]);
+
   const handleImportDriveFiles = async (items: DriveFileItem[]) => {
     const token = accessToken ?? getAccessToken();
     if (!token) {
@@ -270,6 +402,7 @@ export default function App() {
     );
 
     const newlyLoaded: MeshPiece[] = [];
+    const newSkippedEntries: SkippedArchiveEntry[] = [];
     const extractedArchives: string[] = [];
     let totalSkipped = 0;
 
@@ -293,6 +426,7 @@ export default function App() {
               pieces.length + newlyLoaded.length
             );
             newlyLoaded.push(...result.pieces);
+            newSkippedEntries.push(...result.skippedEntries);
             totalSkipped += result.skippedCount;
             extractedArchives.push(file.id);
           } else {
@@ -324,18 +458,23 @@ export default function App() {
         });
       }
 
+      if (newSkippedEntries.length > 0) {
+        setSkippedArchiveEntries((prev) => [...prev, ...newSkippedEntries]);
+      }
+
       if (newlyLoaded.length > 0) {
+        const metaCount = newlyLoaded.filter((p) => p.role === 'metadata').length;
         setPieces((prev) => {
           const existingIds = new Set(prev.map((p) => p.id));
           const uniqueNew = newlyLoaded.filter((p) => !existingIds.has(p.id));
           return layoutPiecesOnCanvas([...prev, ...uniqueNew]);
         });
+        const metaNote =
+          metaCount > 0 ? ` (${metaCount} assumed metadata separated)` : '';
         const skipNote =
-          totalSkipped > 0
-            ? ` (${totalSkipped} binary or system file${totalSkipped === 1 ? '' : 's'} skipped)`
-            : '';
+          totalSkipped > 0 ? ` · ${totalSkipped} archive entries logged` : '';
         showNotice(
-          `Imported ${newlyLoaded.length} piece${newlyLoaded.length === 1 ? '' : 's'} into the Mesh Assembler${skipNote}.`
+          `Imported ${newlyLoaded.length} piece${newlyLoaded.length === 1 ? '' : 's'}${metaNote}${skipNote}.`
         );
       } else if (extractedArchives.length > 0) {
         showNotice('The ZIP archive contained no readable text or code files.');
@@ -380,6 +519,7 @@ export default function App() {
 
   const handleUploadLocalFiles = async (fileList: FileList) => {
     const loaded: MeshPiece[] = [];
+    const newSkippedEntries: SkippedArchiveEntry[] = [];
     let totalSkipped = 0;
     const arr = Array.from(fileList);
 
@@ -399,6 +539,7 @@ export default function App() {
               pieces.length + loaded.length
             );
             loaded.push(...result.pieces);
+            newSkippedEntries.push(...result.skippedEntries);
             totalSkipped += result.skippedCount;
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Invalid ZIP archive';
@@ -420,15 +561,20 @@ export default function App() {
         }
       }
 
+      if (newSkippedEntries.length > 0) {
+        setSkippedArchiveEntries((prev) => [...prev, ...newSkippedEntries]);
+      }
+
       if (loaded.length > 0) {
+        const metaCount = loaded.filter((p) => p.role === 'metadata').length;
         setPieces((prev) => layoutPiecesOnCanvas([...prev, ...loaded]));
         setSection('assembler');
+        const metaNote =
+          metaCount > 0 ? ` (${metaCount} assumed metadata separated)` : '';
         const skipNote =
-          totalSkipped > 0
-            ? ` (${totalSkipped} binary or system file${totalSkipped === 1 ? '' : 's'} skipped)`
-            : '';
+          totalSkipped > 0 ? ` · ${totalSkipped} archive entries logged` : '';
         showNotice(
-          `Loaded ${loaded.length} piece${loaded.length === 1 ? '' : 's'} into the Mesh Assembler${skipNote}.`
+          `Loaded ${loaded.length} piece${loaded.length === 1 ? '' : 's'}${metaNote}${skipNote}.`
         );
       } else if (arr.some((f) => isZipFileItem({ name: f.name, mimeType: f.type }))) {
         showNotice('No readable text, code, or JSON pieces were found inside the ZIP archive.');
@@ -502,6 +648,64 @@ export default function App() {
     setPieces((prev) => layoutPiecesOnCanvas(prev.map((p) => (p.id === id ? { ...p, layer } : p))));
   };
 
+  const handleChangePieceRole = (id: string, role: PieceRole) => {
+    setPieces((prev) =>
+      layoutPiecesOnCanvas(
+        prev.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                role,
+                included: role !== 'metadata',
+                metadataReason: role === 'metadata' ? p.metadataReason ?? 'Manually separated' : undefined,
+              }
+            : p
+        )
+      )
+    );
+  };
+
+  const handleSetAllMetadataIncluded = (included: boolean) => {
+    setPieces((prev) =>
+      prev.map((p) => (p.role === 'metadata' ? { ...p, included } : p))
+    );
+  };
+
+  const handleRunUniformFunction = () => {
+    setPreUniformSnapshot(pieces);
+    const { pieces: normalized, report } = applyUniformFunction(pieces, appName);
+    setPieces(normalized);
+    setUniformReport(report);
+    showNotice(
+      `Uniform function applied: ${report.normalizedCount} normalized, ${report.duplicatesMuted} duplicate${
+        report.duplicatesMuted === 1 ? '' : 's'
+      } muted, ${report.metadataSeparatedCount} metadata separated.`
+    );
+  };
+
+  const handleUndoUniformFunction = () => {
+    if (!preUniformSnapshot) return;
+    setPieces(preUniformSnapshot);
+    setPreUniformSnapshot(null);
+    setUniformReport(null);
+    showNotice('Reverted Uniform Function changes.');
+  };
+
+  const handleSelectProfile = (profileId: string) => {
+    const found = PROJECT_PROFILES.find((p) => p.id === profileId);
+    if (!found) return;
+    setActiveProfileId(found.id);
+    setCustomKeywordsText(found.keywords.join(', '));
+    if (found.id === 'automind') {
+      setAppName('AutoMind');
+    } else if (appName === 'AutoMind') {
+      setAppName(found.name.split(' ')[0] + 'App');
+    }
+    if (accessToken && locatorMode === 'auto') {
+      loadDriveView(accessToken, 'auto', { keywordsOverride: found.keywords });
+    }
+  };
+
   const handleUpdatePieceContent = (id: string, content: string) => {
     setPieces((prev) =>
       prev.map((p) => {
@@ -560,14 +764,168 @@ export default function App() {
     showNotice('Added custom Automaton Mesh link.');
   };
 
+  const handleResetSuggestedLayout = () => {
+    const fresh = generateSuggestedLayout(pieces, assembledApp.edges);
+    setCustomSuggestedLayout(fresh);
+    showNotice('Generated a fresh Auto-Assembled layout and front-end links.');
+  };
+
+  const handleCreateBlankScreen = (screenTitle: string) => {
+    const cleanTitle = screenTitle.trim();
+    if (!cleanTitle) return;
+    const componentName =
+      cleanTitle
+        .replace(/[^a-zA-Z0-9]+/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .map((w) => w[0].toUpperCase() + w.slice(1))
+        .join('') + 'Screen';
+    const fileName = `${componentName}.tsx`;
+    const starterCode = `import React, { useState } from 'react';
+
+export default function ${componentName}() {
+  const [note, setNote] = useState('Edit this screen in the Source tab or add front-end links to it.');
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
+      <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+        <h1 className="text-xl font-semibold tracking-tight">${cleanTitle.replace(/</g, '&lt;')}</h1>
+        <p className="text-sm text-slate-600">{note}</p>
+        <input
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+        />
+      </div>
+    </div>
+  );
+}
+`;
+    const piece = createMeshPiece(
+      {
+        id: `screen_${Date.now()}`,
+        name: fileName,
+        mimeType: 'text/typescript',
+        size: new TextEncoder().encode(starterCode).length,
+        modifiedTime: new Date().toISOString(),
+        source: 'local',
+        matchReason: 'Created in Layout Editor',
+      },
+      starterCode,
+      pieces.length
+    );
+    piece.layer = 'interface-ui';
+    piece.role = 'screen';
+
+    setPieces((prev) => layoutPiecesOnCanvas([...prev, piece]));
+    setCustomSuggestedLayout({
+      ...suggestedLayout,
+      isCustomized: true,
+      navItems: [
+        ...suggestedLayout.navItems,
+        {
+          id: `nav_${piece.id}`,
+          pieceId: piece.id,
+          label: cleanTitle,
+          visibleInNav: true,
+          isHome: suggestedLayout.navItems.length === 0,
+          autoAddedLink: false,
+          description: 'Created in Layout Editor',
+        },
+      ],
+    });
+    showNotice(`Created "${cleanTitle}" and linked it into front navigation.`);
+  };
+
+  const handleClearWorkspace = async () => {
+    setPieces([]);
+    setSkippedArchiveEntries([]);
+    setCustomEdges([]);
+    setCustomSuggestedLayout(null);
+    setUniformReport(null);
+    setPreUniformSnapshot(null);
+    setImportedArchiveIds(new Set());
+    setLastSavedAt(null);
+    await clearWorkspaceSnapshot();
+    showNotice('Cleared saved workspace.');
+  };
+
+  const handleRestoreWorkspaceFromDrive = async (file: DriveFileItem) => {
+    const token = accessToken ?? getAccessToken();
+    if (!token) {
+      handleAuthExpiry();
+      return;
+    }
+    setRestoringDriveFileId(file.id);
+    try {
+      const raw = await fetchDriveFileContent(token, file);
+      const parsed = JSON.parse(raw) as PersistedWorkspaceSnapshot;
+      if (!parsed || !Array.isArray(parsed.pieces)) {
+        throw new Error('This file is not a valid AutoMind Studio workspace snapshot.');
+      }
+      setAppName(parsed.appName || 'AutoMind');
+      if (parsed.activeProfileId) setActiveProfileId(parsed.activeProfileId);
+      if (parsed.customKeywordsText) setCustomKeywordsText(parsed.customKeywordsText);
+      setPieces(parsed.pieces);
+      setSkippedArchiveEntries(parsed.skippedArchiveEntries ?? []);
+      setCustomEdges(parsed.customEdges ?? []);
+      setCustomSuggestedLayout(parsed.suggestedLayout ?? null);
+      setUniformReport(parsed.uniformReport ?? null);
+      if (parsed.quantOptions) setQuantOptions(parsed.quantOptions);
+      setSection('assembler');
+      showNotice(`Restored "${file.name}" (${parsed.pieces.length} pieces) from Google Drive.`);
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        handleAuthExpiry();
+      } else {
+        setAuthError(
+          err instanceof Error ? err.message : 'Failed to restore workspace from Google Drive.'
+        );
+      }
+    } finally {
+      setRestoringDriveFileId(null);
+    }
+  };
+
   // Prepare explicit Google Drive upload confirmation modal
-  const requestSaveAssembledToDrive = (artifactType: 'assembled-html' | 'assembled-manifest') => {
+  const requestSaveAssembledToDrive = (
+    artifactType: 'assembled-html' | 'assembled-manifest' | 'workspace-snapshot',
+    overrideHtml?: string
+  ) => {
     const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'automind-app';
+    if (artifactType === 'workspace-snapshot') {
+      const snapshot: PersistedWorkspaceSnapshot = {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        appName,
+        activeProfileId,
+        customKeywordsText,
+        lastSection: section,
+        pieces,
+        skippedArchiveEntries,
+        customEdges,
+        suggestedLayout,
+        uniformReport,
+        quantOptions,
+      };
+      const content = JSON.stringify(snapshot, null, 2);
+      setPendingWrite({
+        title: 'Back Up Workspace Snapshot to Google Drive?',
+        description: `Save your full editable workspace (${pieces.length} pieces, custom layout, and front-end links) to Google Drive so you can restore it on any device.`,
+        fileName: `${slug}.workspace.json`,
+        mimeType: 'application/json',
+        content,
+        byteSize: new TextEncoder().encode(content).length,
+        artifactType,
+      });
+      return;
+    }
+
     if (artifactType === 'assembled-html') {
-      const content = assembledApp.standaloneHtml;
+      const content = overrideHtml ?? assembledApp.standaloneHtml;
       setPendingWrite({
         title: 'Save Assembled AutoMind App to Google Drive?',
-        description: `Save the assembled standalone AutoMind application (${assembledApp.pieces.length} pieces) as a new HTML file in your Google Drive.`,
+        description: `Save the assembled standalone application (${assembledApp.pieces.length} pieces) as a new HTML file in your Google Drive.`,
         fileName: `${slug}-assembled.html`,
         mimeType: 'text/html',
         content,
@@ -858,6 +1216,18 @@ export default function App() {
         <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 pt-5 pb-20 sm:px-6 lg:px-8 lg:py-6">
           {section === 'locator' && (
             <DriveLocatorView
+              profiles={PROJECT_PROFILES}
+              activeProfile={activeProfile}
+              onSelectProfile={handleSelectProfile}
+              customKeywordsText={customKeywordsText}
+              onCustomKeywordsTextChange={setCustomKeywordsText}
+              onApplyCustomKeywords={() => {
+                setLocatorMode('auto');
+                setFolderPath([]);
+                if (accessToken) {
+                  loadDriveView(accessToken, 'auto');
+                }
+              }}
               isAuthenticated={isAuthenticated}
               isLoggingIn={isLoggingIn}
               onSignIn={handleSignIn}
@@ -920,16 +1290,30 @@ export default function App() {
             <MeshAssemblerView
               appName={appName}
               onAppNameChange={setAppName}
+              activeProfile={activeProfile}
               pieces={pieces}
+              skippedArchiveEntries={skippedArchiveEntries}
               assembled={assembledApp}
+              suggestedLayout={suggestedLayout}
+              uniformReport={uniformReport}
+              canUndoUniform={Boolean(preUniformSnapshot)}
+              lastSavedAt={lastSavedAt}
               isAuthenticated={isAuthenticated}
               onTogglePiece={handleTogglePiece}
               onChangePieceLayer={handleChangePieceLayer}
+              onChangePieceRole={handleChangePieceRole}
+              onSetAllMetadataIncluded={handleSetAllMetadataIncluded}
               onUpdatePieceContent={handleUpdatePieceContent}
               onRemovePiece={handleRemovePiece}
               onAddCustomPiece={handleAddCustomPiece}
               onAddCustomEdge={handleAddCustomEdge}
               onAutoLayout={() => setPieces((prev) => layoutPiecesOnCanvas(prev))}
+              onChangeSuggestedLayout={setCustomSuggestedLayout}
+              onResetSuggestedLayout={handleResetSuggestedLayout}
+              onCreateBlankScreen={handleCreateBlankScreen}
+              onRunUniformFunction={handleRunUniformFunction}
+              onUndoUniformFunction={handleUndoUniformFunction}
+              onClearWorkspace={handleClearWorkspace}
               onRequestSaveToDrive={requestSaveAssembledToDrive}
               onUploadLocalFiles={handleUploadLocalFiles}
               onGoToLocator={() => setSection('locator')}
@@ -962,6 +1346,12 @@ export default function App() {
               onRefresh={() => {
                 if (accessToken) loadSavedDriveArtifacts(accessToken);
               }}
+              hasWorkspacePieces={pieces.length > 0}
+              onRequestSaveWorkspaceToDrive={() =>
+                requestSaveAssembledToDrive('workspace-snapshot')
+              }
+              onRestoreWorkspaceFromDrive={handleRestoreWorkspaceFromDrive}
+              restoringFileId={restoringDriveFileId}
             />
           )}
         </main>

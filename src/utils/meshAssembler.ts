@@ -5,7 +5,51 @@ import type {
   MeshEdge,
   MeshLayer,
   MeshPiece,
+  PieceRole,
+  ProjectProfile,
 } from '../types/automind';
+
+export const PROJECT_PROFILES: ProjectProfile[] = [
+  {
+    id: 'automind',
+    name: 'AutoMind & Automaton Mesh',
+    description: 'Locate Automaton Mesh & AutoMind modules, assemble, preview screens, and quantize.',
+    keywords: ['automaton', 'mesh', 'automind', 'auto mind', 'auto-mind', 'auto_mind'],
+    layerLabels: {
+      'config-weights': 'Config & Weights',
+      'mesh-core': 'Automaton Mesh Core',
+      'automind-engine': 'AutoMind Engine',
+      'state-memory': 'State & Memory',
+      'interface-ui': 'Runtime & Interface',
+    },
+  },
+  {
+    id: 'universal-app',
+    name: 'Universal Web / App Project',
+    description: 'Generalized assembler for any multi-zip React, HTML, JS, or mobile web application.',
+    keywords: ['app', 'src', 'components', 'screens', 'index'],
+    layerLabels: {
+      'config-weights': 'Config & Assets',
+      'mesh-core': 'Core & Routing',
+      'automind-engine': 'Logic & Services',
+      'state-memory': 'State & Data',
+      'interface-ui': 'Screens & UI',
+    },
+  },
+  {
+    id: 'ai-weights',
+    name: 'AI Model & Agent Bundle',
+    description: 'Assemble agent prompts, inference graphs, embeddings, and quantize numeric weights.',
+    keywords: ['agent', 'model', 'weights', 'prompt', 'graph', 'embedding'],
+    layerLabels: {
+      'config-weights': 'Weights & Tensors',
+      'mesh-core': 'Graph & Pipeline',
+      'automind-engine': 'Agent & Policy',
+      'state-memory': 'Memory & Vector Store',
+      'interface-ui': 'Console & UI',
+    },
+  },
+];
 
 export const LAYER_META: Record<
   MeshLayer,
@@ -212,6 +256,101 @@ export function countNumericArrays(content: string): { arrays: number; floats: n
   return { arrays, floats };
 }
 
+export function classifyPieceRole(
+  name: string,
+  content: string,
+  mimeType: string
+): { role: PieceRole; metadataReason?: string } {
+  const normalized = name.replace(/\\/g, '/').toLowerCase();
+  const baseName = normalized.split('/').pop() ?? normalized;
+
+  // 1. Assumed Metadata & Scaffolding (separated cleanly, never deleted)
+  if (
+    baseName === 'package.json' ||
+    baseName === 'package-lock.json' ||
+    baseName === 'bun.lock' ||
+    baseName === 'bun.lockb' ||
+    baseName === 'yarn.lock' ||
+    baseName === 'pnpm-lock.yaml'
+  ) {
+    return { role: 'metadata', metadataReason: 'Package / dependency lock manifest' };
+  }
+
+  if (
+    /^tsconfig(\.[^.]+)?\.json$/.test(baseName) ||
+    /^(vite|next|webpack|rollup|babel|tailwind|postcss|vitest|jest|playwright)\.config\.[a-z]+$/.test(
+      baseName
+    ) ||
+    baseName.startsWith('.eslint') ||
+    baseName.startsWith('.prettier') ||
+    baseName === '.gitignore' ||
+    baseName === '.dockerignore' ||
+    baseName === '.npmrc' ||
+    baseName === '.editorconfig' ||
+    baseName.startsWith('.env') ||
+    baseName === 'dockerfile' ||
+    baseName === 'docker-compose.yml' ||
+    baseName === 'docker-compose.yaml'
+  ) {
+    return { role: 'metadata', metadataReason: 'Build / tooling configuration' };
+  }
+
+  if (
+    baseName === 'metadata.json' ||
+    baseName === 'manifest.json' ||
+    baseName === 'vercel.json' ||
+    baseName === 'netlify.toml' ||
+    baseName === 'firebase.json' ||
+    baseName === 'robots.txt' ||
+    baseName === 'sitemap.xml' ||
+    normalized.startsWith('.github/') ||
+    normalized.startsWith('.vscode/') ||
+    normalized.includes('/.github/') ||
+    normalized.includes('/.vscode/')
+  ) {
+    return { role: 'metadata', metadataReason: 'Project / deployment metadata' };
+  }
+
+  if (
+    /^readme(\.[a-z0-9]+)?$/.test(baseName) ||
+    /^license(\.[a-z0-9]+)?$/.test(baseName) ||
+    /^changelog(\.[a-z0-9]+)?$/.test(baseName) ||
+    /^contributing(\.[a-z0-9]+)?$/.test(baseName) ||
+    /^code_of_conduct(\.[a-z0-9]+)?$/.test(baseName)
+  ) {
+    return { role: 'metadata', metadataReason: 'Documentation / license note' };
+  }
+
+  if (/\.(test|spec)\.[a-z]+$/.test(baseName) || baseName.endsWith('.d.ts')) {
+    return { role: 'metadata', metadataReason: 'Test suite or type declaration' };
+  }
+
+  // 2. Actual Renderable UI Screens
+  if (
+    baseName.endsWith('.html') ||
+    baseName.endsWith('.htm') ||
+    baseName.endsWith('.tsx') ||
+    baseName.endsWith('.jsx') ||
+    baseName.endsWith('.svg') ||
+    mimeType.includes('html')
+  ) {
+    return { role: 'screen' };
+  }
+
+  // JS/TS files that contain JSX or HTML screen markup
+  if (
+    /\.(js|ts)$/.test(baseName) &&
+    /(return\s*\(\s*<[A-Za-z]|React\.createElement\(|<!doctype html|<div\s)/i.test(
+      content.slice(0, 6000)
+    )
+  ) {
+    return { role: 'screen' };
+  }
+
+  // 3. Core application logic, engines, stylesheets, state, and numeric weights
+  return { role: 'core' };
+}
+
 export function createMeshPiece(
   file: DriveFileItem,
   content: string,
@@ -219,6 +358,7 @@ export function createMeshPiece(
   contentError?: string
 ): MeshPiece {
   const layer = classifyPieceLayer(file.name, content, file.mimeType);
+  const { role, metadataReason } = classifyPieceRole(file.name, content, file.mimeType);
   const symbols = extractSymbols(file.name, content);
   const { arrays, floats } = countNumericArrays(content);
   const byteSize = new TextEncoder().encode(content).length;
@@ -226,10 +366,13 @@ export function createMeshPiece(
   return {
     ...file,
     layer,
+    role,
+    metadataReason,
     content,
     contentLoaded: !contentError,
     contentError,
-    included: true,
+    // Assumed metadata is separated out of the active core bundle by default—never deleted!
+    included: role !== 'metadata',
     order: index,
     extractedSymbols: symbols,
     detectedLinks: [],
@@ -818,5 +961,136 @@ export class AutoMindEngine {
         2
       ),
     },
+    {
+      name: 'AutoMindScreen.tsx',
+      mimeType: 'text/typescript',
+      content: `import React, { useState } from 'react';
+
+export default function AutoMindScreen() {
+  const [directive, setDirective] = useState('Synchronize mesh routing weights');
+  const [events, setEvents] = useState([
+    'Bootstrapped Automaton Mesh coordinator',
+    'Loaded 48 routing & policy weights',
+  ]);
+
+  const handleDispatch = () => {
+    if (!directive.trim()) return;
+    setEvents((prev) => ['Dispatched: ' + directive.trim(), ...prev]);
+    setDirective('');
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
+      <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-6 space-y-5">
+        <div className="border-b border-slate-200 pb-4">
+          <h1 className="text-xl font-semibold tracking-tight">AutoMind Control Screen</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Live preview of an actual TSX screen component assembled from your project pieces.
+          </p>
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            value={directive}
+            onChange={(e) => setDirective(e.target.value)}
+            placeholder="Enter automaton signal..."
+            className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm"
+          />
+          <button
+            onClick={handleDispatch}
+            className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800"
+          >
+            Run Signal
+          </button>
+        </div>
+
+        <div className="space-y-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Execution Trace
+          </h2>
+          <ul className="divide-y divide-slate-100 rounded-md border border-slate-200">
+            {events.map((ev, i) => (
+              <li key={i} className="px-3 py-2 font-mono text-xs text-slate-700">
+                {ev}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+}
+`,
+    },
+    {
+      name: 'MeshDiagnosticsScreen.tsx',
+      mimeType: 'text/typescript',
+      content: `import React, { useState } from 'react';
+
+export default function MeshDiagnosticsScreen() {
+  const [nodes, setNodes] = useState([
+    { id: 'mesh-core', status: 'Active', latency: '4 ms' },
+    { id: 'automind-planner', status: 'Synced', latency: '9 ms' },
+    { id: 'memory-ring', status: 'Ready', latency: '2 ms' },
+  ]);
+
+  const pingAll = () => {
+    setNodes((prev) =>
+      prev.map((n) => ({
+        ...n,
+        latency: Math.max(1, Math.round(Math.random() * 12)) + ' ms',
+      }))
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
+      <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+        <div className="flex items-center justify-between border-b border-slate-200 pb-4">
+          <div>
+            <h1 className="text-xl font-semibold tracking-tight">Mesh Diagnostics</h1>
+            <p className="mt-1 text-sm text-slate-600">
+              Secondary screen auto-linked into front navigation by the Auto-Assembler.
+            </p>
+          </div>
+          <button
+            onClick={pingAll}
+            className="rounded-md bg-teal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-teal-800"
+          >
+            Ping Nodes
+          </button>
+        </div>
+
+        <div className="divide-y divide-slate-100 rounded-md border border-slate-200">
+          {nodes.map((node) => (
+            <div key={node.id} className="flex items-center justify-between px-4 py-3 text-sm">
+              <span className="font-mono font-medium text-slate-900">{node.id}</span>
+              <span className="font-mono text-xs text-slate-500">
+                {node.status} · {node.latency}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+`,
+    },
+    {
+      name: 'package.json',
+      mimeType: 'application/json',
+      content: JSON.stringify(
+        {
+          name: 'automind-reference-bundle',
+          private: true,
+          version: '1.0.0',
+          scripts: { dev: 'vite', build: 'vite build' },
+        },
+        null,
+        2
+      ),
+    },
   ];
 }
+

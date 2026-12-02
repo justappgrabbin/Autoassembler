@@ -1,0 +1,560 @@
+import type {
+  LayoutNavItem,
+  LayoutNavStyle,
+  MeshEdge,
+  MeshPiece,
+  ScreenActionLink,
+  SuggestedLayoutConfig,
+} from '../types/automind';
+import { buildActualScreenPreview } from './screenPreviewer';
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escapeScriptTag(text: string): string {
+  return text.replace(/<\/script/gi, '<\\/script');
+}
+
+/**
+ * Turns a file path like "src/screens/AutoMindDashboardScreen.tsx" into a clean front-end link label like "AutoMind Dashboard".
+ */
+export function humanizeScreenLabel(fileName: string): string {
+  const base = (fileName.split('/').pop() ?? fileName)
+    .replace(/\.[^.]+$/, '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\b(screen|view|page|component)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!base || base.toLowerCase() === 'index' || base.toLowerCase() === 'app') {
+    return 'Home';
+  }
+
+  return base
+    .split(' ')
+    .map((w) => (w.length > 0 ? w[0].toUpperCase() + w.slice(1) : w))
+    .join(' ');
+}
+
+function scoreHomeCandidate(piece: MeshPiece): number {
+  const lower = piece.name.toLowerCase();
+  const base = lower.split('/').pop() ?? lower;
+  let score = 0;
+
+  if (piece.role === 'screen') score += 40;
+  if (base === 'index.html' || base === 'index.htm') score += 60;
+  if (/^(app|home|main|dashboard|landing|overview|index)\b/.test(base)) score += 45;
+  if (lower.includes('screen') || lower.includes('view') || lower.includes('page')) score += 20;
+  if (lower.endsWith('.tsx') || lower.endsWith('.jsx') || lower.endsWith('.html')) score += 25;
+  if (lower.endsWith('.svg')) score -= 10;
+  if (lower.endsWith('.md')) score -= 15;
+
+  return score;
+}
+
+/**
+ * Checks whether a screen piece is already referenced inside another screen's source code.
+ */
+function isReferencedByAnyOtherScreen(target: MeshPiece, screens: MeshPiece[]): boolean {
+  const base = (target.name.split('/').pop() ?? target.name)
+    .replace(/\.[^.]+$/, '')
+    .toLowerCase();
+  if (base.length < 3) return false;
+
+  return screens.some((other) => {
+    if (other.id === target.id) return false;
+    return other.content.toLowerCase().includes(base);
+  });
+}
+
+/**
+ * Generates an intelligent suggested multi-screen app assembly from the active pieces:
+ * - Selects the best entry / Home screen
+ * - Detects unlinked screens that need front-end navigation links to be reachable
+ * - Chooses a sensible navigation shell style (Top Bar, Side Menu, or Bottom Tabs)
+ * - Infers cross-screen action links from detected dependency edges
+ */
+export function generateSuggestedLayout(
+  pieces: MeshPiece[],
+  edges: MeshEdge[]
+): SuggestedLayoutConfig {
+  const active = pieces.filter((p) => p.included);
+  const detectedScreens = active.filter((p) => p.role === 'screen');
+
+  // If no explicit UI screen files were found, fall back to readable markdown/UI-layer pieces
+  const candidateScreens =
+    detectedScreens.length > 0
+      ? detectedScreens
+      : active
+          .filter(
+            (p) =>
+              p.layer === 'interface-ui' ||
+              p.name.toLowerCase().endsWith('.md') ||
+              p.name.toLowerCase().endsWith('.svg')
+          )
+          .slice(0, 6);
+
+  const finalScreens = candidateScreens.length > 0 ? candidateScreens : active.slice(0, 4);
+
+  const sortedScreens = [...finalScreens].sort((a, b) => {
+    const scoreDiff = scoreHomeCandidate(b) - scoreHomeCandidate(a);
+    return scoreDiff !== 0 ? scoreDiff : a.order - b.order;
+  });
+
+  const navStyle: LayoutNavStyle =
+    sortedScreens.length >= 6
+      ? 'side-menu'
+      : sortedScreens.length >= 2 && sortedScreens.length <= 4
+      ? 'top-bar'
+      : 'top-bar';
+
+  const usedLabels = new Set<string>();
+  const navItems: LayoutNavItem[] = sortedScreens.map((piece, idx) => {
+    let label = humanizeScreenLabel(piece.name);
+    if (idx === 0 && label.toLowerCase() !== 'home' && sortedScreens.length === 1) {
+      label = humanizeScreenLabel(piece.name);
+    }
+    if (usedLabels.has(label.toLowerCase())) {
+      label = `${label} ${idx + 1}`;
+    }
+    usedLabels.add(label.toLowerCase());
+
+    const alreadyLinked = idx === 0 || isReferencedByAnyOtherScreen(piece, sortedScreens);
+
+    return {
+      id: `nav_${piece.id}`,
+      pieceId: piece.id,
+      label,
+      visibleInNav: true,
+      isHome: idx === 0,
+      autoAddedLink: !alreadyLinked,
+      description: alreadyLinked
+        ? idx === 0
+          ? 'Suggested landing screen'
+          : 'Linked in source'
+        : 'Added front-end link so this screen is reachable',
+    };
+  });
+
+  // Auto-suggest cross-screen quick links between screens that share dependency edges
+  const screenIdSet = new Set(sortedScreens.map((s) => s.id));
+  const screenLinks: ScreenActionLink[] = [];
+  const seenPairs = new Set<string>();
+
+  for (const edge of edges) {
+    if (
+      screenIdSet.has(edge.fromId) &&
+      screenIdSet.has(edge.toId) &&
+      edge.fromId !== edge.toId
+    ) {
+      const key = `${edge.fromId}->${edge.toId}`;
+      if (seenPairs.has(key)) continue;
+      seenPairs.add(key);
+
+      const targetNav = navItems.find((n) => n.pieceId === edge.toId);
+      if (targetNav) {
+        screenLinks.push({
+          id: `slink_${edge.fromId}_${edge.toId}`,
+          fromPieceId: edge.fromId,
+          targetPieceId: edge.toId,
+          label: `Open ${targetNav.label}`,
+          autoGenerated: true,
+        });
+      }
+    }
+  }
+
+  // If the home screen has no outgoing links to other screens yet, suggest front quick-jump links
+  // from Home to up to 3 unlinked screens so users can immediately reach them from the front screen.
+  const homeItem = navItems.find((n) => n.isHome);
+  if (homeItem?.pieceId && navItems.length > 1) {
+    const unlinkedOthers = navItems.filter(
+      (n) =>
+        n.pieceId &&
+        n.pieceId !== homeItem.pieceId &&
+        n.autoAddedLink &&
+        !seenPairs.has(`${homeItem.pieceId}->${n.pieceId}`)
+    );
+    for (const target of unlinkedOthers.slice(0, 3)) {
+      if (!target.pieceId) continue;
+      seenPairs.add(`${homeItem.pieceId}->${target.pieceId}`);
+      screenLinks.push({
+        id: `slink_home_${target.pieceId}`,
+        fromPieceId: homeItem.pieceId,
+        targetPieceId: target.pieceId,
+        label: `Go to ${target.label}`,
+        autoGenerated: true,
+      });
+    }
+  }
+
+  const autoLinkedCount = navItems.filter((n) => n.autoAddedLink).length;
+  const NAV_STYLE_LABELS: Record<LayoutNavStyle, string> = {
+    'top-bar': 'Top Bar',
+    'side-menu': 'Side Menu',
+    'bottom-tabs': 'Bottom Tabs',
+  };
+  const styleLabel = NAV_STYLE_LABELS[navStyle];
+
+  const summary =
+    navItems.length === 0
+      ? 'Import HTML, React TSX/JSX, SVG, or Markdown screens to generate a suggested layout.'
+      : `Suggested ${styleLabel} layout starting on "${navItems[0].label}" with ${navItems.length} screen${
+          navItems.length === 1 ? '' : 's'
+        }${
+          autoLinkedCount > 0
+            ? ` (${autoLinkedCount} front-end link${autoLinkedCount === 1 ? '' : 's'} auto-added so hidden screens are reachable)`
+            : ''
+        }.`;
+
+  return {
+    navStyle,
+    showBrandHeader: true,
+    navItems,
+    screenLinks,
+    summary,
+    isCustomized: false,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Reconciles an existing (possibly user-customized) layout whenever pieces are added, toggled, or deleted
+ * so custom edits are preserved while newly added screens get surfaced cleanly.
+ */
+export function reconcileSuggestedLayout(
+  existing: SuggestedLayoutConfig | null,
+  pieces: MeshPiece[],
+  edges: MeshEdge[]
+): SuggestedLayoutConfig {
+  if (!existing || !existing.isCustomized) {
+    return generateSuggestedLayout(pieces, edges);
+  }
+
+  const pieceById = new Map(pieces.map((p) => [p.id, p]));
+
+  // Keep user's existing nav items whose pieces still exist (plus any external links)
+  const keptNavItems = existing.navItems.filter(
+    (item) => !item.pieceId || pieceById.has(item.pieceId)
+  );
+
+  // Append any newly imported screen pieces that aren't in the layout yet
+  const existingPieceIds = new Set(keptNavItems.map((n) => n.pieceId).filter(Boolean));
+  const newlyAddedScreens = pieces.filter(
+    (p) => p.included && p.role === 'screen' && !existingPieceIds.has(p.id)
+  );
+
+  for (const screen of newlyAddedScreens) {
+    keptNavItems.push({
+      id: `nav_${screen.id}`,
+      pieceId: screen.id,
+      label: humanizeScreenLabel(screen.name),
+      visibleInNav: true,
+      isHome: keptNavItems.length === 0,
+      autoAddedLink: true,
+      description: 'Auto-linked new screen',
+    });
+  }
+
+  // Ensure at least one home item exists
+  if (keptNavItems.length > 0 && !keptNavItems.some((n) => n.isHome)) {
+    const firstScreen = keptNavItems.find((n) => n.pieceId);
+    if (firstScreen) firstScreen.isHome = true;
+  }
+
+  const keptLinks = existing.screenLinks.filter(
+    (link) =>
+      pieceById.has(link.fromPieceId) &&
+      (!link.targetPieceId || pieceById.has(link.targetPieceId))
+  );
+
+  return {
+    ...existing,
+    navItems: keptNavItems,
+    screenLinks: keptLinks,
+  };
+}
+
+/**
+ * Builds a complete, standalone, interactive multi-screen HTML application combining:
+ * - The chosen front-end navigation shell (Top Bar / Side Menu / Bottom Tabs)
+ * - Every screen rendered via buildActualScreenPreview (HTML, TSX/JSX, SVG, Markdown)
+ * - Working front-end navigation links + cross-screen quick-jump links + external links
+ */
+export function buildSuggestedAppHtml(
+  appName: string,
+  layout: SuggestedLayoutConfig,
+  allPieces: MeshPiece[]
+): string {
+  const pieceMap = new Map(allPieces.map((p) => [p.id, p]));
+  const screenPayloads: Array<{
+    navId: string;
+    pieceId: string;
+    label: string;
+    fileName: string;
+    html: string;
+    visibleInNav: boolean;
+    isHome: boolean;
+    quickLinks: Array<{ label: string; targetNavId?: string; externalUrl?: string }>;
+  }> = [];
+
+  for (const item of layout.navItems) {
+    if (!item.pieceId) continue;
+    const piece = pieceMap.get(item.pieceId);
+    if (!piece) continue;
+    const preview = buildActualScreenPreview(piece, allPieces);
+    const outgoing = layout.screenLinks
+      .filter((lnk) => lnk.fromPieceId === piece.id)
+      .map((lnk) => {
+        const targetNav = lnk.targetPieceId
+          ? layout.navItems.find((n) => n.pieceId === lnk.targetPieceId)
+          : undefined;
+        return {
+          label: lnk.label,
+          targetNavId: targetNav?.id,
+          externalUrl: lnk.externalUrl,
+        };
+      })
+      .filter((l) => Boolean(l.targetNavId || l.externalUrl));
+
+    screenPayloads.push({
+      navId: item.id,
+      pieceId: piece.id,
+      label: item.label,
+      fileName: piece.name,
+      html: preview.html,
+      visibleInNav: item.visibleInNav,
+      isHome: item.isHome,
+      quickLinks: outgoing,
+    });
+  }
+
+  const externalNavItems = layout.navItems
+    .filter((n) => !n.pieceId && n.externalUrl && n.visibleInNav)
+    .map((n) => ({
+      navId: n.id,
+      label: n.label,
+      externalUrl: n.externalUrl!,
+    }));
+
+  const defaultNavId =
+    screenPayloads.find((s) => s.isHome)?.navId ?? screenPayloads[0]?.navId ?? '';
+
+  const payloadJson = escapeScriptTag(
+    JSON.stringify({
+      appName,
+      navStyle: layout.navStyle,
+      showBrandHeader: layout.showBrandHeader,
+      defaultNavId,
+      screens: screenPayloads,
+      externalNavItems,
+    })
+  );
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(appName)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; }
+    .app-shell { display: flex; flex-direction: column; height: 100vh; width: 100%; overflow: hidden; }
+    .app-shell.side-menu { flex-direction: row; }
+    @media (max-width: 680px) {
+      .app-shell.side-menu { flex-direction: column; }
+    }
+    .top-nav {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 16px; background: #ffffff; border-bottom: 1px solid #e2e8f0; flex-shrink: 0;
+      overflow-x: auto;
+    }
+    .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.02em; color: #0f172a; white-space: nowrap; }
+    .nav-links { display: flex; align-items: center; gap: 6px; overflow-x: auto; }
+    .side-nav {
+      width: 220px; background: #ffffff; border-right: 1px solid #e2e8f0; padding: 14px 12px;
+      display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; overflow-y: auto;
+    }
+    @media (max-width: 680px) {
+      .side-nav { width: 100%; border-right: 0; border-bottom: 1px solid #e2e8f0; flex-direction: row; align-items: center; overflow-x: auto; padding: 10px 12px; }
+    }
+    .bottom-nav {
+      display: flex; align-items: center; justify-content: space-around; gap: 4px;
+      padding: 8px 10px; background: #ffffff; border-top: 1px solid #e2e8f0; flex-shrink: 0;
+      overflow-x: auto;
+    }
+    .nav-btn {
+      border: 1px solid transparent; background: transparent; color: #475569;
+      padding: 7px 12px; border-radius: 6px; font-size: 13px; font-weight: 500;
+      cursor: pointer; white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .side-nav .nav-btn { width: 100%; justify-content: flex-start; }
+    .nav-btn:hover { background: #f1f5f9; color: #0f172a; }
+    .nav-btn.active { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; font-weight: 600; }
+    .viewport-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+    .quick-links-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      padding: 8px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 12px; flex-shrink: 0;
+    }
+    .quick-links-label { color: #64748b; font-weight: 500; }
+    .quick-link-btn {
+      border: 1px solid #cbd5e1; background: #ffffff; color: #1d4ed8;
+      padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
+    }
+    .quick-link-btn:hover { background: #eff6ff; border-color: #93c5fd; }
+    iframe#screen-stage { flex: 1; width: 100%; height: 100%; border: 0; background: #ffffff; }
+    .empty-state { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; color: #64748b; font-size: 14px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div id="shell" class="app-shell"></div>
+  <script>
+    (function () {
+      var APP = ${payloadJson};
+      var shell = document.getElementById('shell');
+      var activeNavId = APP.defaultNavId;
+
+      if (APP.navStyle === 'side-menu') {
+        shell.classList.add('side-menu');
+      }
+
+      var visibleScreens = APP.screens.filter(function (s) { return s.visibleInNav; });
+
+      function buildNavButtons(container) {
+        container.innerHTML = '';
+        visibleScreens.forEach(function (scr) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'nav-btn' + (scr.navId === activeNavId ? ' active' : '');
+          btn.textContent = scr.label;
+          btn.addEventListener('click', function () {
+            selectScreen(scr.navId);
+          });
+          container.appendChild(btn);
+        });
+        APP.externalNavItems.forEach(function (ext) {
+          var a = document.createElement('a');
+          a.className = 'nav-btn';
+          a.href = ext.externalUrl;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = ext.label + ' ↗';
+          container.appendChild(a);
+        });
+      }
+
+      var navContainer = document.createElement('nav');
+      var navLinksWrap = document.createElement('div');
+
+      if (APP.navStyle === 'top-bar') {
+        navContainer.className = 'top-nav';
+        if (APP.showBrandHeader) {
+          var b = document.createElement('div');
+          b.className = 'brand';
+          b.textContent = APP.appName;
+          navContainer.appendChild(b);
+        }
+        navLinksWrap.className = 'nav-links';
+        navContainer.appendChild(navLinksWrap);
+      } else if (APP.navStyle === 'side-menu') {
+        navContainer.className = 'side-nav';
+        if (APP.showBrandHeader) {
+          var sb = document.createElement('div');
+          sb.className = 'brand';
+          sb.style.marginBottom = '8px';
+          sb.textContent = APP.appName;
+          navContainer.appendChild(sb);
+        }
+        navLinksWrap = navContainer;
+      } else {
+        navContainer.className = 'bottom-nav';
+        navLinksWrap = navContainer;
+      }
+
+      var viewportWrap = document.createElement('div');
+      viewportWrap.className = 'viewport-wrap';
+
+      if (APP.navStyle === 'bottom-tabs' && APP.showBrandHeader) {
+        var miniTop = document.createElement('div');
+        miniTop.className = 'top-nav';
+        var mb = document.createElement('div');
+        mb.className = 'brand';
+        mb.textContent = APP.appName;
+        miniTop.appendChild(mb);
+        viewportWrap.appendChild(miniTop);
+      }
+
+      var quickBar = document.createElement('div');
+      quickBar.className = 'quick-links-bar';
+      quickBar.style.display = 'none';
+      viewportWrap.appendChild(quickBar);
+
+      var stageFrame = document.createElement('iframe');
+      stageFrame.id = 'screen-stage';
+      stageFrame.setAttribute('sandbox', 'allow-scripts');
+      stageFrame.title = 'Active App Screen';
+      viewportWrap.appendChild(stageFrame);
+
+      if (APP.navStyle === 'bottom-tabs') {
+        shell.appendChild(viewportWrap);
+        shell.appendChild(navContainer);
+      } else {
+        shell.appendChild(navContainer);
+        shell.appendChild(viewportWrap);
+      }
+
+      function selectScreen(navId) {
+        activeNavId = navId;
+        buildNavButtons(navLinksWrap);
+        var found = APP.screens.find(function (s) { return s.navId === navId; }) || APP.screens[0];
+        if (!found) {
+          stageFrame.style.display = 'none';
+          var empty = document.createElement('div');
+          empty.className = 'empty-state';
+          empty.textContent = 'No visible screens in this layout yet. Open Edit Layout & Links to add or link screens.';
+          viewportWrap.appendChild(empty);
+          return;
+        }
+        stageFrame.srcdoc = found.html;
+
+        if (found.quickLinks && found.quickLinks.length > 0) {
+          quickBar.style.display = 'flex';
+          quickBar.innerHTML = '<span class="quick-links-label">Front links on ' + found.label.replace(/</g, '&lt;') + ':</span>';
+          found.quickLinks.forEach(function (ql) {
+            if (ql.targetNavId) {
+              var qb = document.createElement('button');
+              qb.type = 'button';
+              qb.className = 'quick-link-btn';
+              qb.textContent = ql.label + ' →';
+              qb.addEventListener('click', function () { selectScreen(ql.targetNavId); });
+              quickBar.appendChild(qb);
+            } else if (ql.externalUrl) {
+              var qa = document.createElement('a');
+              qa.className = 'quick-link-btn';
+              qa.href = ql.externalUrl;
+              qa.target = '_blank';
+              qa.rel = 'noopener noreferrer';
+              qa.textContent = ql.label + ' ↗';
+              quickBar.appendChild(qa);
+            }
+          });
+        } else {
+          quickBar.style.display = 'none';
+        }
+      }
+
+      buildNavButtons(navLinksWrap);
+      selectScreen(activeNavId);
+    })();
+  </script>
+</body>
+</html>`;
+}

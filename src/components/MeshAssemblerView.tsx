@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
   Archive,
+  ArrowUpRight,
   Code2,
   Cpu,
   Download,
@@ -9,28 +10,64 @@ import {
   GitBranch,
   HardDriveUpload,
   LayoutGrid,
+  Monitor,
+  Pencil,
   Plus,
+  RotateCcw,
+  SlidersHorizontal,
+  Smartphone,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { AssembledApp, MeshEdge, MeshLayer, MeshPiece } from '../types/automind';
+import type {
+  AssembledApp,
+  MeshEdge,
+  MeshLayer,
+  MeshPiece,
+  PieceRole,
+  ProjectProfile,
+  SkippedArchiveEntry,
+  SuggestedLayoutConfig,
+  UniformizationReport,
+} from '../types/automind';
 import { LAYER_META, LAYER_ORDER } from '../utils/meshAssembler';
 import { formatBytes } from '../utils/appQuantizer';
+import { buildActualScreenPreview } from '../utils/screenPreviewer';
+import { buildSuggestedAppHtml } from '../utils/autoAssembler';
+import { LayoutEditorView } from './LayoutEditorView';
 
 interface MeshAssemblerViewProps {
   appName: string;
   onAppNameChange: (name: string) => void;
+  activeProfile: ProjectProfile;
   pieces: MeshPiece[];
+  skippedArchiveEntries: SkippedArchiveEntry[];
   assembled: AssembledApp;
+  suggestedLayout: SuggestedLayoutConfig;
+  uniformReport: UniformizationReport | null;
+  canUndoUniform: boolean;
+  lastSavedAt: string | null;
   isAuthenticated: boolean;
   onTogglePiece: (id: string) => void;
   onChangePieceLayer: (id: string, layer: MeshLayer) => void;
+  onChangePieceRole: (id: string, role: PieceRole) => void;
+  onSetAllMetadataIncluded: (included: boolean) => void;
   onUpdatePieceContent: (id: string, content: string) => void;
   onRemovePiece: (id: string) => void;
   onAddCustomPiece: (name: string, layer: MeshLayer) => void;
   onAddCustomEdge: (fromId: string, toId: string) => void;
   onAutoLayout: () => void;
-  onRequestSaveToDrive: (artifactType: 'assembled-html' | 'assembled-manifest') => void;
+  onChangeSuggestedLayout: (layout: SuggestedLayoutConfig) => void;
+  onResetSuggestedLayout: () => void;
+  onCreateBlankScreen: (screenTitle: string) => void;
+  onRunUniformFunction: () => void;
+  onUndoUniformFunction: () => void;
+  onClearWorkspace: () => void;
+  onRequestSaveToDrive: (
+    artifactType: 'assembled-html' | 'assembled-manifest' | 'workspace-snapshot',
+    overrideHtml?: string
+  ) => void;
   onUploadLocalFiles: (files: FileList) => void;
   onGoToLocator: () => void;
   onGoToQuantizer: () => void;
@@ -40,24 +77,63 @@ interface MeshAssemblerViewProps {
 export function MeshAssemblerView({
   appName,
   onAppNameChange,
+  activeProfile,
   pieces,
+  skippedArchiveEntries,
   assembled,
+  suggestedLayout,
+  uniformReport,
+  canUndoUniform,
+  lastSavedAt,
   isAuthenticated,
   onTogglePiece,
   onChangePieceLayer,
+  onChangePieceRole,
+  onSetAllMetadataIncluded,
   onUpdatePieceContent,
   onRemovePiece,
   onAddCustomPiece,
   onAddCustomEdge,
   onAutoLayout,
+  onChangeSuggestedLayout,
+  onResetSuggestedLayout,
+  onCreateBlankScreen,
+  onRunUniformFunction,
+  onUndoUniformFunction,
+  onClearWorkspace,
   onRequestSaveToDrive,
   onUploadLocalFiles,
   onGoToLocator,
   onGoToQuantizer,
   onLoadReferenceTemplate,
 }: MeshAssemblerViewProps) {
-  const [selectedPieceId, setSelectedPieceId] = useState<string | null>(pieces[0]?.id ?? null);
-  const [activeTab, setActiveTab] = useState<'preview' | 'source' | 'manifest'>('preview');
+  const screenPieces = useMemo(
+    () => pieces.filter((p) => p.role === 'screen'),
+    [pieces]
+  );
+  const corePieces = useMemo(
+    () => pieces.filter((p) => p.role !== 'metadata'),
+    [pieces]
+  );
+  const metadataPieces = useMemo(
+    () => pieces.filter((p) => p.role === 'metadata'),
+    [pieces]
+  );
+
+  const [isEditingLayout, setIsEditingLayout] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [selectedPieceId, setSelectedPieceId] = useState<string | null>(
+    screenPieces[0]?.id ?? pieces[0]?.id ?? null
+  );
+  const [selectedScreenId, setSelectedScreenId] = useState<string | null>(
+    screenPieces[0]?.id ?? null
+  );
+  const [activeTab, setActiveTab] = useState<
+    'suggested' | 'screens' | 'preview' | 'source' | 'manifest'
+  >('suggested');
+  const [screenViewport, setScreenViewport] = useState<'desktop' | 'phone'>('desktop');
+  const [manifestSubView, setManifestSubView] = useState<'manifest' | 'uniform'>('manifest');
+  const [pieceBucket, setPieceBucket] = useState<'core' | 'metadata' | 'skipped'>('core');
   const [showMobileSvgGraph, setShowMobileSvgGraph] = useState(false);
   const [linkSourceId, setLinkSourceId] = useState<string | null>(null);
   const [showAddPieceForm, setShowAddPieceForm] = useState(false);
@@ -65,16 +141,44 @@ export function MeshAssemblerView({
   const [newPieceLayer, setNewPieceLayer] = useState<MeshLayer>('mesh-core');
   const assemblerFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Keep selected screen valid as pieces are added or removed
+  useEffect(() => {
+    if (screenPieces.length > 0 && !screenPieces.some((s) => s.id === selectedScreenId)) {
+      setSelectedScreenId(screenPieces[0].id);
+    }
+  }, [screenPieces, selectedScreenId]);
+
   const selectedPiece = useMemo(
     () => pieces.find((p) => p.id === selectedPieceId) ?? pieces[0] ?? null,
     [pieces, selectedPieceId]
   );
 
+  const activeScreenPiece = useMemo(() => {
+    if (selectedScreenId) {
+      const match = pieces.find((p) => p.id === selectedScreenId);
+      if (match) return match;
+    }
+    return screenPieces[0] ?? selectedPiece ?? null;
+  }, [pieces, screenPieces, selectedScreenId, selectedPiece]);
+
+  const actualScreenPreview = useMemo(() => {
+    if (!activeScreenPiece) return null;
+    return buildActualScreenPreview(activeScreenPiece, pieces);
+  }, [activeScreenPiece, pieces]);
+
+  const suggestedAppHtml = useMemo(() => {
+    if (suggestedLayout.navItems.length === 0) return assembled.standaloneHtml;
+    return buildSuggestedAppHtml(appName, suggestedLayout, pieces);
+  }, [appName, suggestedLayout, pieces, assembled.standaloneHtml]);
+
   const canvasHeight = useMemo(() => {
-    if (pieces.length === 0) return 300;
-    const maxY = Math.max(...pieces.map((p) => p.y), 220);
-    return Math.max(320, maxY + 110);
-  }, [pieces]);
+    if (corePieces.length === 0) return 260;
+    const maxY = Math.max(...corePieces.map((p) => p.y), 200);
+    return Math.max(280, maxY + 110);
+  }, [corePieces]);
+
+  const getLayerLabel = (layer: MeshLayer) =>
+    activeProfile.layerLabels[layer] ?? LAYER_META[layer].label;
 
   const handleNodeClick = (pieceId: string) => {
     if (linkSourceId) {
@@ -85,10 +189,16 @@ export function MeshAssemblerView({
       return;
     }
     setSelectedPieceId(pieceId);
+    const clicked = pieces.find((p) => p.id === pieceId);
+    if (clicked?.role === 'screen') {
+      setSelectedScreenId(clicked.id);
+    }
   };
 
   const handleDownloadHtml = () => {
-    const blob = new Blob([assembled.standaloneHtml], { type: 'text/html;charset=utf-8' });
+    const htmlOutput =
+      suggestedLayout.navItems.length > 0 ? suggestedAppHtml : assembled.standaloneHtml;
+    const blob = new Blob([htmlOutput], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -100,14 +210,30 @@ export function MeshAssemblerView({
   const handleDownloadZip = async () => {
     const zip = new JSZip();
     const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'automind-app';
-    zip.file('index.html', assembled.standaloneHtml);
+    zip.file(
+      'index.html',
+      suggestedLayout.navItems.length > 0 ? suggestedAppHtml : assembled.standaloneHtml
+    );
+    zip.file('runtime-shell.html', assembled.standaloneHtml);
+    zip.file('layout.config.json', JSON.stringify(suggestedLayout, null, 2));
     zip.file('automind.manifest.json', assembled.manifestJson);
+    if (uniformReport) {
+      zip.file('uniform-runtime.js', uniformReport.uniformModuleCode);
+    }
 
     const modulesFolder = zip.folder('modules');
     if (modulesFolder) {
       for (const piece of assembled.pieces) {
         const layerFolder = modulesFolder.folder(piece.layer);
-        layerFolder?.file(piece.name, piece.content);
+        layerFolder?.file(piece.normalizedPath ?? piece.name, piece.content);
+      }
+    }
+
+    const separatedMeta = pieces.filter((p) => p.role === 'metadata' && !p.included);
+    if (separatedMeta.length > 0) {
+      const metaFolder = zip.folder('_separated_metadata');
+      for (const piece of separatedMeta) {
+        metaFolder?.file(piece.normalizedPath ?? piece.name, piece.content);
       }
     }
 
@@ -151,33 +277,33 @@ export function MeshAssemblerView({
         {hiddenFileInput}
         <div className="border-b border-slate-200 pb-5">
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            Automaton Mesh Assembler
+            Project &amp; Mesh Assembler
           </h1>
           <p className="mt-1.5 text-sm text-slate-600">
-            Combine your located Automaton Mesh and AutoMind files or{' '}
-            <span className="font-mono text-slate-800">.zip</span> archives into a single coherent,
-            runnable AutoMind application.
+            Combine files or <span className="font-mono text-slate-800">.zip</span> archives,
+            separate assumed metadata without losing anything, preview actual screens, and run the
+            Uniform Function.
           </p>
         </div>
 
         <section className="rounded-lg border border-slate-200 bg-white px-6 py-14 text-center">
           <p className="text-base font-semibold text-slate-900">No pieces loaded into the assembler</p>
           <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-            Import Automaton Mesh or AutoMind pieces from Google Drive, unpack a local .zip archive,
-            or load the Reference Template to test assembly and quantization right away.
+            Import files or .zip archives from Google Drive or your device, or load the Reference
+            Template to test actual screen previews, metadata separation, and quantization.
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
               onClick={onGoToLocator}
-              className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+              className="min-h-[44px] rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
             >
               Open Drive Locator
             </button>
             <button
               type="button"
               onClick={() => assemblerFileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <Upload className="h-4 w-4 text-slate-500" />
               Import Local .zip / Files
@@ -185,7 +311,7 @@ export function MeshAssemblerView({
             <button
               type="button"
               onClick={onLoadReferenceTemplate}
-              className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="min-h-[44px] rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               Load Reference Template
             </button>
@@ -195,12 +321,35 @@ export function MeshAssemblerView({
     );
   }
 
+  if (isEditingLayout) {
+    return (
+      <LayoutEditorView
+        appName={appName}
+        pieces={pieces}
+        layout={suggestedLayout}
+        onChangeLayout={onChangeSuggestedLayout}
+        onResetToSuggested={onResetSuggestedLayout}
+        onCreateBlankScreen={onCreateBlankScreen}
+        onBackToAssembler={() => {
+          setIsEditingLayout(false);
+          setActiveTab('suggested');
+        }}
+      />
+    );
+  }
+
+  const visibleBucketPieces = pieceBucket === 'metadata' ? metadataPieces : corePieces;
+  const formattedSavedTime = lastSavedAt
+    ? new Date(lastSavedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : null;
+
   return (
     <div className="space-y-6">
       {hiddenFileInput}
-      {/* Header & Primary Export Controls */}
+
+      {/* Header & Primary Controls */}
       <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 xl:flex-row xl:items-end xl:justify-between">
-        <div className="space-y-2">
+        <div className="space-y-2 min-w-0">
           <div className="flex flex-wrap items-center gap-3">
             <label htmlFor="app-name-input" className="sr-only">
               Assembled App Name
@@ -210,29 +359,90 @@ export function MeshAssemblerView({
               type="text"
               value={appName}
               onChange={(e) => onAppNameChange(e.target.value)}
-              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 font-display text-xl font-semibold tracking-tight text-slate-900 focus:border-blue-600 focus:outline-none"
+              className="max-w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-display text-xl font-semibold tracking-tight text-slate-900 focus:border-blue-600 focus:outline-none"
             />
             <span className="text-xs text-slate-500 font-mono tabular-nums">
-              {assembled.pieces.length} active pieces · {assembled.edges.length} mesh links ·{' '}
-              {formatBytes(assembled.totalBytes)}
+              {assembled.pieces.length} active · {screenPieces.length} screens ·{' '}
+              {metadataPieces.length} assumed metadata · {formatBytes(assembled.totalBytes)}
             </span>
           </div>
-          {assembled.diagnostics.length > 0 && (
-            <div className="space-y-1">
-              {assembled.diagnostics.map((d, idx) => (
-                <p
-                  key={idx}
-                  className={`text-xs ${
-                    d.severity === 'error'
-                      ? 'text-red-700'
-                      : d.severity === 'warning'
-                      ? 'text-amber-700'
-                      : 'text-slate-600'
-                  }`}
+
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+            <span>
+              {formattedSavedTime
+                ? `Auto-saved locally at ${formattedSavedTime}`
+                : 'Workspace auto-saves in this browser'}
+            </span>
+            {isAuthenticated && (
+              <button
+                type="button"
+                onClick={() => onRequestSaveToDrive('workspace-snapshot')}
+                className="font-medium text-blue-700 hover:underline whitespace-nowrap"
+              >
+                Back Up Snapshot to Drive
+              </button>
+            )}
+            {!confirmClear ? (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="font-medium text-slate-500 hover:text-red-600 whitespace-nowrap"
+              >
+                Clear Workspace
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-2 text-red-700 font-medium">
+                Clear all pieces?
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClear(false);
+                    onClearWorkspace();
+                  }}
+                  className="underline font-semibold"
                 >
-                  {d.message}
-                </p>
-              ))}
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="text-slate-600 underline"
+                >
+                  Cancel
+                </button>
+              </span>
+            )}
+          </div>
+
+          {uniformReport && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-teal-800">
+              <span className="font-medium">
+                Uniform function active: {uniformReport.normalizedCount} normalized ·{' '}
+                {uniformReport.duplicatesMuted} duplicate
+                {uniformReport.duplicatesMuted === 1 ? '' : 's'} muted ·{' '}
+                {uniformReport.metadataSeparatedCount} metadata separated ·{' '}
+                {uniformReport.uniformHooksBound} uniform hooks bound
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('manifest');
+                  setManifestSubView('uniform');
+                }}
+                className="font-semibold underline hover:text-teal-950"
+              >
+                View uniform-runtime.js
+              </button>
+              {canUndoUniform && (
+                <button
+                  type="button"
+                  onClick={onUndoUniformFunction}
+                  className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Undo
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -240,8 +450,24 @@ export function MeshAssemblerView({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => setIsEditingLayout(true)}
+            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-blue-700 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100 whitespace-nowrap shrink-0"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            Edit Layout &amp; Links
+          </button>
+          <button
+            type="button"
+            onClick={onRunUniformFunction}
+            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-teal-700 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Run Uniform Function
+          </button>
+          <button
+            type="button"
             onClick={() => assemblerFileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Upload className="h-3.5 w-3.5" />
             Import .zip / Files
@@ -249,7 +475,7 @@ export function MeshAssemblerView({
           <button
             type="button"
             onClick={handleDownloadHtml}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
             Export HTML
@@ -257,7 +483,7 @@ export function MeshAssemblerView({
           <button
             type="button"
             onClick={handleDownloadZip}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Archive className="h-3.5 w-3.5" />
             Export ZIP
@@ -265,8 +491,13 @@ export function MeshAssemblerView({
           {isAuthenticated && (
             <button
               type="button"
-              onClick={() => onRequestSaveToDrive('assembled-html')}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              onClick={() =>
+                onRequestSaveToDrive(
+                  'assembled-html',
+                  suggestedLayout.navItems.length > 0 ? suggestedAppHtml : undefined
+                )
+              }
+              className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <HardDriveUpload className="h-3.5 w-3.5 text-blue-700" />
               Save to Drive
@@ -275,7 +506,7 @@ export function MeshAssemblerView({
           <button
             type="button"
             onClick={onGoToQuantizer}
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
           >
             <Cpu className="h-3.5 w-3.5" />
             Quantize App
@@ -283,17 +514,576 @@ export function MeshAssemblerView({
         </div>
       </div>
 
-      {/* Interactive Automaton Mesh Dependency Graph */}
+      {/* Main Split Workspace: On mobile, stack the Preview Screens ON TOP of the Piece Triage Menu */}
+      <div className="grid gap-6 xl:grid-cols-12">
+        {/* Live Preview Screens / Source Editor / Manifest (FIRST on mobile, right on desktop) */}
+        <section className="order-1 xl:order-2 rounded-lg border border-slate-200 bg-white xl:col-span-7 flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5 sm:px-4">
+            <div className="inline-flex w-full sm:w-auto overflow-x-auto rounded-md bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab('suggested')}
+                className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'suggested'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-blue-700" />
+                {suggestedLayout.isCustomized ? 'Custom App' : 'Suggested App'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('screens')}
+                className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'screens'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Monitor className="h-3.5 w-3.5" />
+                Single Screen ({screenPieces.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('preview')}
+                className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'preview'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                Signal Shell
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('source')}
+                className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'source'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5" />
+                Source
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('manifest')}
+                className={`flex-1 sm:flex-none min-h-[38px] sm:min-h-0 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === 'manifest'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Manifest
+              </button>
+            </div>
+
+            {(activeTab === 'suggested' || activeTab === 'screens') && (
+              <div className="inline-flex rounded-md bg-slate-100 p-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setScreenViewport('desktop')}
+                  aria-label="Desktop preview width"
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium ${
+                    screenViewport === 'desktop'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                  Full
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScreenViewport('phone')}
+                  aria-label="Phone preview width"
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium ${
+                    screenViewport === 'phone'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  <Smartphone className="h-3.5 w-3.5" />
+                  Phone
+                </button>
+              </div>
+            )}
+
+            {activeTab === 'manifest' && isAuthenticated && (
+              <button
+                type="button"
+                onClick={() => onRequestSaveToDrive('assembled-manifest')}
+                className="min-h-[36px] text-xs font-medium text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0"
+              >
+                Save Manifest to Drive
+              </button>
+            )}
+          </div>
+
+          <div className="flex-1 min-h-[420px]">
+            {activeTab === 'suggested' && (
+              <div className="flex flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-blue-50/60 px-4 py-2.5">
+                  <div className="min-w-0 text-xs text-slate-700">
+                    <span className="font-semibold text-blue-900">
+                      {suggestedLayout.isCustomized
+                        ? 'Customized Layout: '
+                        : 'Auto-Assembled Suggestion: '}
+                    </span>
+                    {suggestedLayout.isCustomized
+                      ? `${suggestedLayout.navItems.filter((n) => n.visibleInNav).length} front nav links · ${suggestedLayout.screenLinks.length} screen jump links`
+                      : suggestedLayout.summary}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingLayout(true)}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      Edit Layout &amp; Links
+                    </button>
+                    {suggestedLayout.isCustomized && (
+                      <button
+                        type="button"
+                        onClick={onResetSuggestedLayout}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Re-Suggest
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex justify-center bg-slate-100/70 p-3 sm:p-4 rounded-b-lg">
+                  <iframe
+                    key={`suggested-${suggestedLayout.navStyle}-${suggestedLayout.navItems.length}-${suggestedLayout.screenLinks.length}-${suggestedLayout.generatedAt}`}
+                    title="Auto-Assembled Multi-Screen App Preview"
+                    sandbox="allow-scripts"
+                    srcDoc={suggestedAppHtml}
+                    className={`h-[460px] sm:h-[540px] border border-slate-200 bg-white rounded-md transition-all ${
+                      screenViewport === 'phone' ? 'w-[390px] max-w-full shadow-md' : 'w-full'
+                    }`}
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'screens' && (
+              <div className="flex flex-col">
+                {/* Screen picker strip */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <label
+                      htmlFor="actual-screen-select"
+                      className="text-xs font-medium text-slate-600 whitespace-nowrap"
+                    >
+                      Screen:
+                    </label>
+                    <select
+                      id="actual-screen-select"
+                      value={activeScreenPiece?.id ?? ''}
+                      onChange={(e) => {
+                        setSelectedScreenId(e.target.value);
+                        setSelectedPieceId(e.target.value);
+                      }}
+                      className="max-w-[260px] sm:max-w-sm rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                    >
+                      {screenPieces.length > 0 && (
+                        <optgroup label="Detected UI Screens">
+                          {screenPieces.map((sp) => (
+                            <option key={sp.id} value={sp.id}>
+                              {sp.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup label="Other Files (Preview / Inspect)">
+                        {pieces
+                          .filter((p) => p.role !== 'screen')
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                      </optgroup>
+                    </select>
+                  </div>
+                  {actualScreenPreview && (
+                    <span className="text-xs text-slate-500 truncate">
+                      {actualScreenPreview.note}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex justify-center bg-slate-100/70 p-3 sm:p-4 rounded-b-lg">
+                  {actualScreenPreview ? (
+                    <iframe
+                      key={`${activeScreenPiece?.id}-${activeScreenPiece?.byteSize}`}
+                      title={`Actual Screen Preview — ${activeScreenPiece?.name ?? 'Screen'}`}
+                      sandbox="allow-scripts"
+                      srcDoc={actualScreenPreview.html}
+                      className={`h-[440px] sm:h-[520px] border border-slate-200 bg-white rounded-md transition-all ${
+                        screenViewport === 'phone' ? 'w-[390px] max-w-full shadow-md' : 'w-full'
+                      }`}
+                    />
+                  ) : (
+                    <div className="py-16 text-center text-sm text-slate-500">
+                      Select any HTML, TSX, JSX, SVG, or Markdown file to preview its rendered screen.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'preview' && (
+              <iframe
+                title="Live Assembled Application Preview"
+                sandbox="allow-scripts"
+                srcDoc={assembled.standaloneHtml}
+                className="h-[440px] sm:h-[520px] w-full border-0 rounded-b-lg bg-white"
+              />
+            )}
+
+            {activeTab === 'source' && selectedPiece && (
+              <div className="flex h-[440px] sm:h-[520px] flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs text-slate-600">
+                  <div className="min-w-0">
+                    <span className="font-mono font-medium text-slate-900">
+                      {selectedPiece.name}
+                    </span>
+                    <span className="mx-1.5 text-slate-300">·</span>
+                    <span>
+                      {selectedPiece.role === 'metadata'
+                        ? `Assumed metadata (${selectedPiece.metadataReason ?? 'scaffolding'})`
+                        : selectedPiece.role === 'screen'
+                        ? `Screen · ${getLayerLabel(selectedPiece.layer)}`
+                        : `Core · ${getLayerLabel(selectedPiece.layer)}`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {selectedPiece.role === 'metadata' ? (
+                      <button
+                        type="button"
+                        onClick={() => onChangePieceRole(selectedPiece.id, 'core')}
+                        className="font-medium text-blue-700 hover:underline whitespace-nowrap"
+                      >
+                        Promote to Core
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onChangePieceRole(selectedPiece.id, 'metadata')}
+                        className="font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+                      >
+                        Move to Metadata
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <textarea
+                  value={selectedPiece.content}
+                  onChange={(e) => onUpdatePieceContent(selectedPiece.id, e.target.value)}
+                  spellCheck={false}
+                  aria-label={`Source editor for ${selectedPiece.name}`}
+                  className="flex-1 w-full resize-none bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none rounded-b-lg"
+                />
+              </div>
+            )}
+
+            {activeTab === 'manifest' && (
+              <div className="flex h-[440px] sm:h-[520px] flex-col">
+                {uniformReport && (
+                  <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2">
+                    <button
+                      type="button"
+                      onClick={() => setManifestSubView('manifest')}
+                      className={`rounded px-2.5 py-1 text-xs font-medium ${
+                        manifestSubView === 'manifest'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      automind.manifest.json
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setManifestSubView('uniform')}
+                      className={`rounded px-2.5 py-1 text-xs font-medium ${
+                        manifestSubView === 'uniform'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      uniform-runtime.js
+                    </button>
+                  </div>
+                )}
+                <pre className="flex-1 overflow-auto bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 rounded-b-lg">
+                  {manifestSubView === 'uniform' && uniformReport
+                    ? uniformReport.uniformModuleCode
+                    : assembled.manifestJson}
+                </pre>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Piece Triage & Assumed Metadata Separator Menu (SECOND on mobile, left on desktop) */}
+        <section className="order-2 xl:order-1 rounded-lg border border-slate-200 bg-white xl:col-span-5 flex flex-col">
+          <div className="border-b border-slate-200 px-4 py-3 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">
+                ZIP &amp; Drive Pieces ({pieces.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowAddPieceForm((v) => !v)}
+                className="inline-flex min-h-[36px] items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New Piece
+              </button>
+            </div>
+
+            {/* Lossless Bucket Tabs: Core & Screens | Assumed Metadata | Archive Ledger */}
+            <div className="inline-flex w-full overflow-x-auto rounded-md bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setPieceBucket('core')}
+                className={`flex-1 min-h-[36px] rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  pieceBucket === 'core'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Core &amp; Screens ({corePieces.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPieceBucket('metadata')}
+                className={`flex-1 min-h-[36px] rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  pieceBucket === 'metadata'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Assumed Metadata ({metadataPieces.length})
+              </button>
+              {skippedArchiveEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPieceBucket('skipped')}
+                  className={`flex-1 min-h-[36px] rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    pieceBucket === 'skipped'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Archive Log ({skippedArchiveEntries.length})
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showAddPieceForm && (
+            <form
+              onSubmit={handleCreatePiece}
+              className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3"
+            >
+              <input
+                type="text"
+                value={newPieceName}
+                onChange={(e) => setNewPieceName(e.target.value)}
+                placeholder="e.g. DashboardScreen.tsx"
+                className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+              />
+              <select
+                value={newPieceLayer}
+                onChange={(e) => setNewPieceLayer(e.target.value as MeshLayer)}
+                className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
+              >
+                {LAYER_ORDER.map((l) => (
+                  <option key={l} value={l}>
+                    {getLayerLabel(l)}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                className="rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+              >
+                Create
+              </button>
+            </form>
+          )}
+
+          {/* Contextual explainer bar for Assumed Metadata */}
+          {pieceBucket === 'metadata' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900">
+              <span>
+                Separated automatically so configs &amp; lockfiles stay out of your app until you
+                inspect them. Nothing is deleted.
+              </span>
+              {metadataPieces.length > 0 && (
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onSetAllMetadataIncluded(true)}
+                    className="font-semibold underline hover:text-amber-950"
+                  >
+                    Include All
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onSetAllMetadataIncluded(false)}
+                    className="font-semibold underline hover:text-amber-950"
+                  >
+                    Exclude All
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Skipped Binary / System Archive Ledger */}
+          {pieceBucket === 'skipped' ? (
+            <div className="overflow-y-auto max-h-[500px] divide-y divide-slate-100">
+              <div className="bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
+                Every binary, dependency folder, or OS system entry found inside your ZIP files is
+                logged here for full visibility.
+              </div>
+              {skippedArchiveEntries.map((entry) => (
+                <div key={entry.id} className="px-4 py-2.5 space-y-0.5">
+                  <div className="truncate font-mono text-xs font-medium text-slate-800">
+                    {entry.path}
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    {entry.archiveName} · {entry.detail}
+                    {entry.size > 0 ? ` · ${formatBytes(entry.size)}` : ''}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : visibleBucketPieces.length === 0 ? (
+            <div className="px-5 py-10 text-center text-xs text-slate-500">
+              {pieceBucket === 'metadata'
+                ? 'No assumed metadata files (package.json, lockfiles, configs, READMEs) were detected in your current pieces.'
+                : 'No core or screen pieces yet. Check Assumed Metadata if a file was separated there.'}
+            </div>
+          ) : (
+            <ul className="divide-y divide-slate-100 overflow-y-auto max-h-[500px]">
+              {visibleBucketPieces.map((piece) => {
+                const isSelected = selectedPiece?.id === piece.id;
+                return (
+                  <li
+                    key={piece.id}
+                    className={`px-4 py-3 transition-colors ${
+                      isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={piece.included}
+                          onChange={() => onTogglePiece(piece.id)}
+                          aria-label={`Include ${piece.name}`}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 shrink-0"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedPieceId(piece.id);
+                            if (piece.role === 'screen') {
+                              setSelectedScreenId(piece.id);
+                              setActiveTab('screens');
+                            } else {
+                              setActiveTab('source');
+                            }
+                          }}
+                          className="text-left min-w-0"
+                        >
+                          <div className="truncate text-sm font-medium text-slate-900">
+                            {piece.name}
+                          </div>
+                          <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
+                            {piece.role === 'screen'
+                              ? 'Screen'
+                              : piece.role === 'metadata'
+                              ? piece.metadataReason ?? 'Assumed metadata'
+                              : piece.archiveOrigin
+                              ? `ZIP (${piece.archiveOrigin})`
+                              : piece.source === 'drive'
+                              ? 'Drive'
+                              : 'Local'}{' '}
+                            · {formatBytes(piece.byteSize)}
+                            {piece.isDuplicateOf ? ` · duplicate of ${piece.isDuplicateOf}` : ''}
+                          </div>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {piece.role === 'metadata' ? (
+                          <button
+                            type="button"
+                            onClick={() => onChangePieceRole(piece.id, 'core')}
+                            title="Promote to Core App"
+                            className="inline-flex min-h-[34px] items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 whitespace-nowrap"
+                          >
+                            <ArrowUpRight className="h-3 w-3" />
+                            Promote
+                          </button>
+                        ) : (
+                          <select
+                            aria-label={`Layer for ${piece.name}`}
+                            value={piece.layer}
+                            onChange={(e) =>
+                              onChangePieceLayer(piece.id, e.target.value as MeshLayer)
+                            }
+                            className="min-h-[34px] rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
+                          >
+                            {LAYER_ORDER.map((l) => (
+                              <option key={l} value={l}>
+                                {LAYER_META[l].shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onRemovePiece(piece.id)}
+                          aria-label={`Remove ${piece.name}`}
+                          className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-red-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      {/* Dependency Graph Section (stacked cleanly below preview/triage on phones, full canvas on desktop) */}
       <section className="rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              Automaton Mesh Dependency Graph
+              Dependency Graph &amp; Layer Ownership
             </h2>
             <p className="text-xs text-slate-500">
               {linkSourceId
                 ? 'Select a destination node to wire a custom directed dependency link.'
-                : 'Maps which architectural layer each piece belongs to and how modules link via imports, symbols, and pipeline flow.'}
+                : 'Shows which layer each active core/screen piece belongs to and how modules reference each other.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -333,17 +1123,18 @@ export function MeshAssemblerView({
           </div>
         </div>
 
-        {/* Mobile Vertical Dependency Map (stacked cleanly by layer for phone screens) */}
+        {/* Mobile Vertical Dependency Map */}
         {!showMobileSvgGraph && (
           <div className="divide-y divide-slate-200 md:hidden">
             {LAYER_ORDER.map((layer) => {
-              const layerPieces = pieces.filter((p) => p.layer === layer);
+              const layerPieces = corePieces.filter((p) => p.layer === layer);
               if (layerPieces.length === 0) return null;
-              const meta = LAYER_META[layer];
               return (
                 <div key={layer} className="p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-900">{meta.label}</span>
+                    <span className="text-xs font-semibold text-slate-900">
+                      {getLayerLabel(layer)}
+                    </span>
                     <span className="font-mono text-xs tabular-nums text-slate-500">
                       {layerPieces.length} {layerPieces.length === 1 ? 'piece' : 'pieces'}
                     </span>
@@ -407,12 +1198,15 @@ export function MeshAssemblerView({
           </div>
         )}
 
-        <div className={`${showMobileSvgGraph ? 'block' : 'hidden md:block'} overflow-x-auto bg-slate-50/60`}>
+        {/* Desktop (and optional mobile toggle) Interactive SVG Graph */}
+        <div
+          className={`${showMobileSvgGraph ? 'block' : 'hidden md:block'} overflow-x-auto bg-slate-50/60`}
+        >
           <svg
             viewBox={`0 0 1120 ${canvasHeight}`}
             className="min-w-[880px] w-full block"
             role="img"
-            aria-label="Automaton Mesh module dependency topology graph"
+            aria-label="Project module dependency topology graph"
           >
             <defs>
               <marker
@@ -428,7 +1222,6 @@ export function MeshAssemblerView({
               </marker>
             </defs>
 
-            {/* Column lane headers */}
             {LAYER_ORDER.map((layer) => {
               const meta = LAYER_META[layer];
               return (
@@ -441,23 +1234,16 @@ export function MeshAssemblerView({
                     stroke="#e2e8f0"
                     strokeDasharray="3 4"
                   />
-                  <text
-                    x={meta.columnX}
-                    y={34}
-                    fontSize="11"
-                    fontWeight="600"
-                    fill="#475569"
-                  >
-                    {meta.shortLabel}
+                  <text x={meta.columnX} y={34} fontSize="11" fontWeight="600" fill="#475569">
+                    {getLayerLabel(layer)}
                   </text>
                 </g>
               );
             })}
 
-            {/* Edges */}
             {assembled.edges.map((edge: MeshEdge) => {
-              const from = pieces.find((p) => p.id === edge.fromId);
-              const to = pieces.find((p) => p.id === edge.toId);
+              const from = corePieces.find((p) => p.id === edge.fromId);
+              const to = corePieces.find((p) => p.id === edge.toId);
               if (!from || !to) return null;
               const startX = from.x + 168;
               const startY = from.y + 32;
@@ -479,8 +1265,7 @@ export function MeshAssemblerView({
               );
             })}
 
-            {/* Nodes */}
-            {pieces.map((piece) => {
+            {corePieces.map((piece) => {
               const isSelected = selectedPiece?.id === piece.id;
               const isLinkOrigin = linkSourceId === piece.id;
               const accent = LAYER_META[piece.layer].accent;
@@ -514,8 +1299,7 @@ export function MeshAssemblerView({
                     fill="#64748b"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    {formatBytes(piece.byteSize)}
-                    {piece.floatCount > 0 ? ` · ${piece.floatCount}w` : ''}
+                    {piece.role === 'screen' ? 'Screen' : 'Core'} · {formatBytes(piece.byteSize)}
                   </text>
                 </g>
               );
@@ -523,210 +1307,6 @@ export function MeshAssemblerView({
           </svg>
         </div>
       </section>
-
-      {/* Main Split Workspace: On mobile, stack the Live Screen ABOVE the Pieces Menu */}
-      <div className="grid gap-6 xl:grid-cols-12">
-        {/* Pieces List & Layer Mapping Menu (second on mobile, left on desktop) */}
-        <section className="order-2 xl:order-1 rounded-lg border border-slate-200 bg-white xl:col-span-5 flex flex-col">
-          <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-            <h2 className="text-sm font-semibold text-slate-900">Assembled Pieces ({pieces.length})</h2>
-            <button
-              type="button"
-              onClick={() => setShowAddPieceForm((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              New Piece
-            </button>
-          </div>
-
-          {showAddPieceForm && (
-            <form
-              onSubmit={handleCreatePiece}
-              className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3"
-            >
-              <input
-                type="text"
-                value={newPieceName}
-                onChange={(e) => setNewPieceName(e.target.value)}
-                placeholder="e.g. mesh-policy.js"
-                className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-              />
-              <select
-                value={newPieceLayer}
-                onChange={(e) => setNewPieceLayer(e.target.value as MeshLayer)}
-                className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
-              >
-                {LAYER_ORDER.map((l) => (
-                  <option key={l} value={l}>
-                    {LAYER_META[l].shortLabel}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="submit"
-                className="rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
-              >
-                Create
-              </button>
-            </form>
-          )}
-
-          <ul className="divide-y divide-slate-100 overflow-y-auto max-h-[540px]">
-            {pieces.map((piece) => {
-              const isSelected = selectedPiece?.id === piece.id;
-              return (
-                <li
-                  key={piece.id}
-                  className={`px-4 py-3 transition-colors ${
-                    isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={piece.included}
-                        onChange={() => onTogglePiece(piece.id)}
-                        aria-label={`Include ${piece.name}`}
-                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setSelectedPieceId(piece.id)}
-                        className="text-left min-w-0"
-                      >
-                        <div className="truncate text-sm font-medium text-slate-900">
-                          {piece.name}
-                        </div>
-                        <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
-                          {piece.source === 'drive' ? 'Drive' : 'Local'} ·{' '}
-                          {formatBytes(piece.byteSize)}
-                          {piece.floatCount > 0 ? ` · ${piece.floatCount} floats` : ''}
-                        </div>
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <select
-                        aria-label={`Layer for ${piece.name}`}
-                        value={piece.layer}
-                        onChange={(e) => onChangePieceLayer(piece.id, e.target.value as MeshLayer)}
-                        className="rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
-                      >
-                        {LAYER_ORDER.map((l) => (
-                          <option key={l} value={l}>
-                            {LAYER_META[l].shortLabel}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => onRemovePiece(piece.id)}
-                        aria-label={`Remove ${piece.name}`}
-                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-
-        {/* Live AutoMind App Preview / Source Editor / Manifest Screen (first on mobile, right on desktop) */}
-        <section className="order-1 xl:order-2 rounded-lg border border-slate-200 bg-white xl:col-span-7 flex flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5 sm:px-4">
-            <div className="inline-flex w-full sm:w-auto overflow-x-auto rounded-md bg-slate-100 p-1">
-              <button
-                type="button"
-                onClick={() => setActiveTab('preview')}
-                className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'preview'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Eye className="h-3.5 w-3.5" />
-                Live App
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('source')}
-                className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'source'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Code2 className="h-3.5 w-3.5" />
-                Edit Source
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('manifest')}
-                className={`flex-1 sm:flex-none min-h-[38px] sm:min-h-0 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  activeTab === 'manifest'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Manifest
-              </button>
-            </div>
-
-            {activeTab === 'manifest' && isAuthenticated && (
-              <button
-                type="button"
-                onClick={() => onRequestSaveToDrive('assembled-manifest')}
-                className="min-h-[36px] text-xs font-medium text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0"
-              >
-                Save Manifest to Drive
-              </button>
-            )}
-          </div>
-
-          <div className="flex-1 min-h-[380px] sm:min-h-[460px]">
-            {activeTab === 'preview' && (
-              <iframe
-                title="Live Assembled AutoMind Application Preview"
-                sandbox="allow-scripts"
-                srcDoc={assembled.standaloneHtml}
-                className="h-[400px] sm:h-[480px] lg:h-[520px] w-full border-0 rounded-b-lg bg-white"
-              />
-            )}
-
-            {activeTab === 'source' && selectedPiece && (
-              <div className="flex h-[400px] sm:h-[480px] lg:h-[520px] flex-col">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs text-slate-600">
-                  <span className="font-mono font-medium text-slate-900 truncate">
-                    {selectedPiece.name}
-                  </span>
-                  <span className="truncate">
-                    Belongs to {LAYER_META[selectedPiece.layer].label} ·{' '}
-                    {selectedPiece.extractedSymbols.length} symbols
-                  </span>
-                </div>
-                <textarea
-                  value={selectedPiece.content}
-                  onChange={(e) => onUpdatePieceContent(selectedPiece.id, e.target.value)}
-                  spellCheck={false}
-                  aria-label={`Source editor for ${selectedPiece.name}`}
-                  className="flex-1 w-full resize-none bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none rounded-b-lg"
-                />
-              </div>
-            )}
-
-            {activeTab === 'manifest' && (
-              <pre className="h-[400px] sm:h-[480px] lg:h-[520px] overflow-auto bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 rounded-b-lg">
-                {assembled.manifestJson}
-              </pre>
-            )}
-          </div>
-        </section>
-      </div>
     </div>
   );
 }
