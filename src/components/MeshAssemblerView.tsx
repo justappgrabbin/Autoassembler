@@ -172,14 +172,20 @@ export function MeshAssemblerView({
   }, [pieces, screenPieces, selectedScreenId, selectedPiece]);
 
   const actualScreenPreview = useMemo(() => {
-    if (!activeScreenPiece) return null;
+    if (activeTab !== 'screens' || !activeScreenPiece) return null;
     return buildActualScreenPreview(activeScreenPiece, pieces);
-  }, [activeScreenPiece, pieces]);
+  }, [activeTab, activeScreenPiece, pieces]);
 
   const suggestedAppHtml = useMemo(() => {
+    if (activeTab !== 'suggested') return '';
     if (suggestedLayout.navItems.length === 0) return assembled.standaloneHtml;
     return buildSuggestedAppHtml(appName, suggestedLayout, pieces);
-  }, [appName, suggestedLayout, pieces, assembled.standaloneHtml]);
+  }, [activeTab, appName, suggestedLayout, pieces, assembled.standaloneHtml]);
+
+  const getExportSuggestedHtml = () => {
+    if (suggestedLayout.navItems.length === 0) return assembled.standaloneHtml;
+    return suggestedAppHtml || buildSuggestedAppHtml(appName, suggestedLayout, pieces);
+  };
 
   const canvasHeight = useMemo(() => {
     if (corePieces.length === 0) return 260;
@@ -188,7 +194,7 @@ export function MeshAssemblerView({
   }, [corePieces]);
 
   const getLayerLabel = (layer: MeshLayer) =>
-    activeProfile.layerLabels[layer] ?? LAYER_META[layer].label;
+    activeProfile.layerLabels[layer] ?? LAYER_META[layer]?.label ?? layer;
 
   const handleNodeClick = (pieceId: string) => {
     if (linkSourceId) {
@@ -206,8 +212,7 @@ export function MeshAssemblerView({
   };
 
   const handleDownloadHtml = () => {
-    const htmlOutput =
-      suggestedLayout.navItems.length > 0 ? suggestedAppHtml : assembled.standaloneHtml;
+    const htmlOutput = getExportSuggestedHtml();
     const blob = new Blob([htmlOutput], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -220,10 +225,7 @@ export function MeshAssemblerView({
   const handleDownloadZip = async () => {
     const zip = new JSZip();
     const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'automind-app';
-    zip.file(
-      'index.html',
-      suggestedLayout.navItems.length > 0 ? suggestedAppHtml : assembled.standaloneHtml
-    );
+    zip.file('index.html', getExportSuggestedHtml());
     zip.file('runtime-shell.html', assembled.standaloneHtml);
     zip.file('layout.config.json', JSON.stringify(suggestedLayout, null, 2));
     zip.file('automind.manifest.json', assembled.manifestJson);
@@ -499,7 +501,7 @@ export function MeshAssemblerView({
               onClick={() =>
                 onRequestSaveToDrive(
                   'assembled-html',
-                  suggestedLayout.navItems.length > 0 ? suggestedAppHtml : undefined
+                  suggestedLayout.navItems.length > 0 ? getExportSuggestedHtml() : undefined
                 )
               }
               className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
@@ -1363,7 +1365,7 @@ export function MeshAssemblerView({
             {corePieces.map((piece) => {
               const isSelected = selectedPiece?.id === piece.id;
               const isLinkOrigin = linkSourceId === piece.id;
-              const accent = LAYER_META[piece.layer].accent;
+              const accent = (LAYER_META[piece.layer] ?? LAYER_META['automind-engine']).accent;
               const displayName =
                 piece.name.length > 22 ? `${piece.name.slice(0, 20)}...` : piece.name;
 

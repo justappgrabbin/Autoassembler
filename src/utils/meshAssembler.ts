@@ -221,6 +221,7 @@ export function extractSymbols(name: string, content: string): string[] {
 export function countNumericArrays(content: string): { arrays: number; floats: number } {
   let arrays = 0;
   let floats = 0;
+  if (!content) return { arrays, floats };
 
   // Try structured JSON first
   try {
@@ -394,7 +395,8 @@ export function layoutPiecesOnCanvas(pieces: MeshPiece[]): MeshPiece[] {
   };
 
   for (const p of pieces) {
-    byLayer[p.layer].push(p);
+    const safeLayer: MeshLayer = LAYER_META[p.layer] ? p.layer : 'automind-engine';
+    byLayer[safeLayer].push(p);
   }
 
   const updated = new Map<string, { x: number; y: number }>();
@@ -411,7 +413,8 @@ export function layoutPiecesOnCanvas(pieces: MeshPiece[]): MeshPiece[] {
 
   return pieces.map((p) => {
     const coords = updated.get(p.id);
-    return coords ? { ...p, x: coords.x, y: coords.y } : p;
+    const safeLayer: MeshLayer = LAYER_META[p.layer] ? p.layer : 'automind-engine';
+    return coords ? { ...p, layer: safeLayer, x: coords.x, y: coords.y } : { ...p, layer: safeLayer };
   });
 }
 
@@ -420,19 +423,29 @@ export function inferMeshEdges(pieces: MeshPiece[]): MeshEdge[] {
   const seen = new Set<string>();
   const active = pieces.filter((p) => p.included);
 
+  // Pre-slice samples so O(N²) reference matching stays instant even on large ZIPs
+  const prepared = active.map((p) => {
+    const sample = (p.content ?? '').slice(0, 16_000);
+    return {
+      piece: p,
+      sample,
+      lowerSample: sample.toLowerCase(),
+      baseName: (p.name ?? '').replace(/\.[^.]+$/, '').toLowerCase(),
+      symbols: Array.isArray(p.extractedSymbols) ? p.extractedSymbols : [],
+    };
+  });
+
   // 1. Direct import / filename / symbol reference detection
-  for (const source of active) {
-    const lowerContent = source.content.toLowerCase();
-    for (const target of active) {
-      if (source.id === target.id) continue;
-      const baseName = target.name.replace(/\.[^.]+$/, '').toLowerCase();
+  for (const src of prepared) {
+    for (const tgt of prepared) {
+      if (src.piece.id === tgt.piece.id) continue;
       let linkLabel: string | null = null;
 
-      if (baseName.length >= 3 && lowerContent.includes(baseName)) {
+      if (tgt.baseName.length >= 3 && src.lowerSample.includes(tgt.baseName)) {
         linkLabel = 'references';
       } else {
-        const sharedSymbol = target.extractedSymbols.find(
-          (sym) => sym.length >= 4 && source.content.includes(sym)
+        const sharedSymbol = tgt.symbols.find(
+          (sym) => sym.length >= 4 && src.sample.includes(sym)
         );
         if (sharedSymbol) {
           linkLabel = `uses ${sharedSymbol}`;
@@ -440,13 +453,13 @@ export function inferMeshEdges(pieces: MeshPiece[]): MeshEdge[] {
       }
 
       if (linkLabel) {
-        const edgeKey = `${source.id}->${target.id}`;
+        const edgeKey = `${src.piece.id}->${tgt.piece.id}`;
         if (!seen.has(edgeKey)) {
           seen.add(edgeKey);
           edges.push({
-            id: `edge_${source.id}_${target.id}`,
-            fromId: source.id,
-            toId: target.id,
+            id: `edge_${src.piece.id}_${tgt.piece.id}`,
+            fromId: src.piece.id,
+            toId: tgt.piece.id,
             label: linkLabel,
             inferred: true,
           });

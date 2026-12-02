@@ -75,9 +75,6 @@ const TEXT_EXTENSIONS = new Set([
   'eslintrc',
 ]);
 
-const MAX_FILES_PER_ZIP = 180;
-const MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
-
 export function isZipFileItem(file: { name: string; mimeType?: string }): boolean {
   const lowerName = file.name.toLowerCase();
   const lowerMime = (file.mimeType ?? '').toLowerCase();
@@ -171,9 +168,9 @@ export interface ZipExtractionResult {
 }
 
 /**
- * Extracts all readable source, screen, config, and metadata files from a ZIP archive,
- * while keeping a complete lossless ledger of any skipped binary/system entries so nothing
- * disappears unseen.
+ * Extracts all readable source, screen, config, and metadata files from a ZIP archive
+ * without artificial file-count or text size caps, yielding periodically so large
+ * archives never freeze the browser UI.
  */
 export async function extractPiecesFromZipBuffer(
   buffer: ArrayBuffer,
@@ -217,41 +214,21 @@ export async function extractPiecesFromZipBuffer(
   }
 
   const pieces: MeshPiece[] = [];
-  let truncated = false;
   const decoder = new TextDecoder('utf-8', { fatal: false });
 
-  for (const entry of candidateEntries) {
+  for (let idx = 0; idx < candidateEntries.length; idx++) {
+    const entry = candidateEntries[idx];
     const relativePath = commonRootPrefix
       ? entry.name.slice(commonRootPrefix.length)
       : entry.name;
 
-    if (pieces.length >= MAX_FILES_PER_ZIP) {
-      truncated = true;
-      skippedEntries.push({
-        id: `skip_${archiveId}_${relativePath}`,
-        archiveName,
-        path: relativePath,
-        size: 0,
-        reason: 'limit-reached',
-        detail: `Exceeds ${MAX_FILES_PER_ZIP}-file per-archive safety limit`,
-      });
-      continue;
+    // Yield periodically so large archives keep the UI responsive
+    if (idx > 0 && idx % 25 === 0) {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
     }
 
     const ext = relativePath.split('.').pop()?.toLowerCase() ?? '';
     const rawBytes = await entry.async('uint8array');
-
-    if (rawBytes.byteLength > MAX_SINGLE_FILE_BYTES) {
-      skippedEntries.push({
-        id: `skip_${archiveId}_${relativePath}`,
-        archiveName,
-        path: relativePath,
-        size: rawBytes.byteLength,
-        reason: 'oversized',
-        detail: 'File larger than 2 MB text inspection limit',
-      });
-      continue;
-    }
 
     if (!isLikelyTextBuffer(rawBytes, ext)) {
       skippedEntries.push({
@@ -285,6 +262,6 @@ export async function extractPiecesFromZipBuffer(
     pieces,
     skippedCount: skippedEntries.length,
     skippedEntries,
-    truncated,
+    truncated: false,
   };
 }

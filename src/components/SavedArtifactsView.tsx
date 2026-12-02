@@ -70,6 +70,7 @@ export function SavedArtifactsView({
   const [massDeleteMode, setMassDeleteMode] = useState(false);
   const [selectedGalleryIds, setSelectedGalleryIds] = useState<Set<string>>(new Set());
   const [confirmMassDelete, setConfirmMassDelete] = useState(false);
+  const [livePreviewId, setLivePreviewId] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const filteredGallery = useMemo(() => {
@@ -77,9 +78,9 @@ export function SavedArtifactsView({
     if (!q) return galleryApps;
     return galleryApps.filter(
       (app) =>
-        app.name.toLowerCase().includes(q) ||
-        app.notes.toLowerCase().includes(q) ||
-        app.navStyle.toLowerCase().includes(q)
+        (app.name ?? '').toLowerCase().includes(q) ||
+        (app.notes ?? '').toLowerCase().includes(q) ||
+        (app.navStyle ?? '').toLowerCase().includes(q)
     );
   }, [galleryApps, query]);
 
@@ -382,7 +383,7 @@ export function SavedArtifactsView({
                         : 'border-slate-200'
                     }`}
                   >
-                    {/* Live Miniature Preview Frame */}
+                    {/* Memory-safe Miniature App Thumbnail (optional single-card Live Preview) */}
                     <div className="relative h-44 w-full overflow-hidden border-b border-slate-200 bg-slate-100">
                       {massDeleteMode && (
                         <div className="absolute left-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-md bg-white/95 shadow-sm border border-slate-300">
@@ -396,19 +397,87 @@ export function SavedArtifactsView({
                           />
                         </div>
                       )}
-                      <iframe
-                        title={`${app.name} miniature preview`}
-                        sandbox="allow-scripts"
-                        srcDoc={app.previewHtml}
-                        tabIndex={-1}
-                        className="pointer-events-none block border-0 bg-white"
-                        style={{
-                          width: '960px',
-                          height: '600px',
-                          transform: 'scale(0.36)',
-                          transformOrigin: 'top left',
-                        }}
-                      />
+
+                      {livePreviewId === app.id && app.previewHtml ? (
+                        <>
+                          <iframe
+                            title={`${app.name} miniature preview`}
+                            sandbox="allow-scripts"
+                            srcDoc={app.previewHtml}
+                            tabIndex={-1}
+                            className="pointer-events-none block border-0 bg-white"
+                            style={{
+                              width: '960px',
+                              height: '600px',
+                              transform: 'scale(0.36)',
+                              transformOrigin: 'top left',
+                            }}
+                          />
+                          {!massDeleteMode && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLivePreviewId(null);
+                              }}
+                              className="absolute right-2.5 bottom-2.5 z-10 rounded border border-slate-300 bg-white/95 px-2 py-1 text-[11px] font-medium text-slate-700 shadow-xs hover:bg-slate-50"
+                            >
+                              Stop Preview
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <div className="flex h-full w-full flex-col justify-between bg-slate-50 p-3">
+                          {/* Mini App Shell Wireframe */}
+                          <div className="flex flex-1 flex-col overflow-hidden rounded-md border border-slate-200 bg-white shadow-xs">
+                            <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                              <span className="truncate text-[11px] font-semibold text-slate-800">
+                                {app.name || 'Untitled App'}
+                              </span>
+                              <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                                {app.navStyle === 'side-menu'
+                                  ? 'Side Menu'
+                                  : app.navStyle === 'bottom-tabs'
+                                  ? 'Bottom Tabs'
+                                  : 'Top Bar'}
+                              </span>
+                            </div>
+                            <div className="flex flex-1 flex-col justify-between p-2.5 gap-2">
+                              <div className="flex flex-wrap gap-1.5">
+                                {(app.snapshot?.suggestedLayout?.navItems ?? [])
+                                  .filter((n) => n.visibleInNav)
+                                  .slice(0, 4)
+                                  .map((nav) => (
+                                    <span
+                                      key={nav.id}
+                                      className="truncate max-w-[110px] rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-800"
+                                    >
+                                      {nav.label}
+                                    </span>
+                                  ))}
+                              </div>
+                              <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono tabular-nums">
+                                <span>
+                                  {app.screenCount} screen{app.screenCount === 1 ? '' : 's'} ·{' '}
+                                  {app.pieceCount} pieces
+                                </span>
+                                {!massDeleteMode && app.previewHtml && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setLivePreviewId(app.id);
+                                    }}
+                                    className="font-sans text-[11px] font-medium text-blue-700 hover:underline"
+                                  >
+                                    Live Peek
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* Card Content & Unboxed Metadata */}

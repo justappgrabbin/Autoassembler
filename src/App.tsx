@@ -89,6 +89,68 @@ const SECTION_LABELS: Record<ActiveSection, string> = {
   artifacts: 'Gallery & Saved',
 };
 
+const VALID_LAYERS = new Set<MeshLayer>([
+  'config-weights',
+  'mesh-core',
+  'automind-engine',
+  'state-memory',
+  'interface-ui',
+]);
+
+const VALID_ROLES = new Set<PieceRole>(['screen', 'core', 'metadata']);
+
+function sanitizePieces(rawPieces: unknown): MeshPiece[] {
+  if (!Array.isArray(rawPieces)) return [];
+  const clean: MeshPiece[] = [];
+  rawPieces.forEach((item, idx) => {
+    if (!item || typeof item !== 'object') return;
+    const p = item as Partial<MeshPiece>;
+    const content = typeof p.content === 'string' ? p.content : '';
+    const layer: MeshLayer =
+      p.layer && VALID_LAYERS.has(p.layer) ? p.layer : 'automind-engine';
+    const role: PieceRole = p.role && VALID_ROLES.has(p.role) ? p.role : 'core';
+    clean.push({
+      id: typeof p.id === 'string' && p.id ? p.id : `piece_${idx}`,
+      name: typeof p.name === 'string' && p.name ? p.name : `module-${idx}.txt`,
+      mimeType: typeof p.mimeType === 'string' ? p.mimeType : 'text/plain',
+      size: typeof p.size === 'number' ? p.size : content.length,
+      modifiedTime: p.modifiedTime,
+      webViewLink: p.webViewLink,
+      source: p.source === 'drive' ? 'drive' : 'local',
+      matchReason: p.matchReason,
+      archiveOrigin: p.archiveOrigin,
+      layer,
+      role,
+      metadataReason: p.metadataReason,
+      normalizedPath: p.normalizedPath,
+      isDuplicateOf: p.isDuplicateOf,
+      content,
+      contentLoaded: p.contentLoaded !== false,
+      contentError: p.contentError,
+      included: typeof p.included === 'boolean' ? p.included : role !== 'metadata',
+      order: typeof p.order === 'number' ? p.order : idx,
+      extractedSymbols: Array.isArray(p.extractedSymbols) ? p.extractedSymbols : [],
+      detectedLinks: Array.isArray(p.detectedLinks) ? p.detectedLinks : [],
+      numericArraysCount: typeof p.numericArraysCount === 'number' ? p.numericArraysCount : 0,
+      floatCount: typeof p.floatCount === 'number' ? p.floatCount : 0,
+      byteSize: typeof p.byteSize === 'number' ? p.byteSize : content.length,
+      x: typeof p.x === 'number' && Number.isFinite(p.x) ? p.x : 300,
+      y: typeof p.y === 'number' && Number.isFinite(p.y) ? p.y : 90 + idx * 90,
+    });
+  });
+  return layoutPiecesOnCanvas(clean);
+}
+
+function isValidSection(val: unknown): val is ActiveSection {
+  return (
+    val === 'locator' ||
+    val === 'assembler' ||
+    val === 'test' ||
+    val === 'quantizer' ||
+    val === 'artifacts'
+  );
+}
+
 export default function App() {
   const [section, setSection] = useState<ActiveSection>('locator');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -325,26 +387,37 @@ export default function App() {
         if (!active) return;
         setGalleryApps(savedGallery);
         if (snapshot) {
+          const safePieces = sanitizePieces(snapshot.pieces);
           setAppName(snapshot.appName || 'AutoMind');
           if (snapshot.activeProfileId) setActiveProfileId(snapshot.activeProfileId);
           if (snapshot.customKeywordsText) setCustomKeywordsText(snapshot.customKeywordsText);
           if (snapshot.activeGalleryId) setActiveGalleryId(snapshot.activeGalleryId);
-          setPieces(snapshot.pieces);
-          setSkippedArchiveEntries(snapshot.skippedArchiveEntries ?? []);
-          setCustomEdges(snapshot.customEdges ?? []);
+          setPieces(safePieces);
+          setSkippedArchiveEntries(
+            Array.isArray(snapshot.skippedArchiveEntries) ? snapshot.skippedArchiveEntries : []
+          );
+          setCustomEdges(Array.isArray(snapshot.customEdges) ? snapshot.customEdges : []);
           setCustomSuggestedLayout(snapshot.suggestedLayout ?? null);
           setUniformReport(snapshot.uniformReport ?? null);
           if (snapshot.quantOptions) setQuantOptions(snapshot.quantOptions);
           if (snapshot.savedAt) setLastSavedAt(snapshot.savedAt);
-          if (snapshot.pieces.length > 0) {
-            setSection(snapshot.lastSection === 'locator' ? 'assembler' : snapshot.lastSection);
+          if (safePieces.length > 0) {
+            const nextSec = isValidSection(snapshot.lastSection)
+              ? snapshot.lastSection === 'locator'
+                ? 'assembler'
+                : snapshot.lastSection
+              : 'assembler';
+            setSection(nextSec);
             showNotice(
-              `Restored your saved workspace (${snapshot.pieces.length} piece${
-                snapshot.pieces.length === 1 ? '' : 's'
+              `Restored your saved workspace (${safePieces.length} piece${
+                safePieces.length === 1 ? '' : 's'
               }).`
             );
           }
         }
+      })
+      .catch(() => {
+        // Ignore corrupt local snapshot on boot
       })
       .finally(() => {
         if (active) setWorkspaceHydrated(true);
@@ -917,11 +990,19 @@ export default function ${componentName}() {
       snapshot: buildCurrentSnapshot(cleanName, targetId),
     };
 
-    await saveGalleryApp(entry);
-    setAppName(cleanName);
-    setActiveGalleryId(targetId);
-    setGalleryApps((prev) => [entry, ...prev.filter((item) => item.id !== targetId)]);
-    showNotice(`Saved "${cleanName}" to your App Gallery.`);
+    try {
+      await saveGalleryApp(entry);
+      setAppName(cleanName);
+      setActiveGalleryId(targetId);
+      setGalleryApps((prev) => [entry, ...prev.filter((item) => item.id !== targetId)]);
+      showNotice(`Saved "${cleanName}" to your App Gallery.`);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? `Could not save to Gallery: ${err.message}`
+          : 'Could not save to Gallery (browser storage may be full).'
+      );
+    }
   };
 
   const handleClearWorkspace = async () => {
@@ -950,15 +1031,15 @@ export default function ${componentName}() {
 
   const handleLoadGalleryApp = (app: SavedGalleryApp, goToSection: 'assembler' | 'test') => {
     const snap = app.snapshot;
-    setAppName(app.name || snap.appName || 'AutoMind');
-    if (snap.activeProfileId) setActiveProfileId(snap.activeProfileId);
-    if (snap.customKeywordsText) setCustomKeywordsText(snap.customKeywordsText);
-    setPieces(snap.pieces ?? []);
-    setSkippedArchiveEntries(snap.skippedArchiveEntries ?? []);
-    setCustomEdges(snap.customEdges ?? []);
-    setCustomSuggestedLayout(snap.suggestedLayout ?? null);
-    setUniformReport(snap.uniformReport ?? null);
-    if (snap.quantOptions) setQuantOptions(snap.quantOptions);
+    setAppName(app.name || snap?.appName || 'AutoMind');
+    if (snap?.activeProfileId) setActiveProfileId(snap.activeProfileId);
+    if (snap?.customKeywordsText) setCustomKeywordsText(snap.customKeywordsText);
+    setPieces(sanitizePieces(snap?.pieces ?? []));
+    setSkippedArchiveEntries(snap?.skippedArchiveEntries ?? []);
+    setCustomEdges(snap?.customEdges ?? []);
+    setCustomSuggestedLayout(snap?.suggestedLayout ?? null);
+    setUniformReport(snap?.uniformReport ?? null);
+    if (snap?.quantOptions) setQuantOptions(snap.quantOptions);
     setActiveGalleryId(app.id);
     setSection(goToSection);
     showNotice(
@@ -984,34 +1065,54 @@ export default function ${componentName}() {
         activeGalleryId: copyId,
       },
     };
-    await saveGalleryApp(copyEntry);
-    setGalleryApps((prev) => [copyEntry, ...prev]);
-    showNotice(`Created duplicate "${copyName}" in Gallery.`);
+    try {
+      await saveGalleryApp(copyEntry);
+      setGalleryApps((prev) => [copyEntry, ...prev]);
+      showNotice(`Created duplicate "${copyName}" in Gallery.`);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? `Could not duplicate app: ${err.message}` : 'Could not duplicate app.'
+      );
+    }
   };
 
   const handleDeleteGalleryApp = async (id: string) => {
     const found = galleryApps.find((g) => g.id === id);
-    await deleteGalleryApp(id);
-    setGalleryApps((prev) => prev.filter((g) => g.id !== id));
-    if (activeGalleryId === id) {
-      setActiveGalleryId(null);
-    }
-    if (found) {
-      showNotice(`Deleted "${found.name}" from Gallery.`);
+    try {
+      await deleteGalleryApp(id);
+      setGalleryApps((prev) => prev.filter((g) => g.id !== id));
+      if (activeGalleryId === id) {
+        setActiveGalleryId(null);
+      }
+      if (found) {
+        showNotice(`Deleted "${found.name}" from Gallery.`);
+      }
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? `Could not delete app: ${err.message}` : 'Could not delete app.'
+      );
     }
   };
 
   const handleDeleteGalleryAppsBatch = async (ids: string[]) => {
     if (ids.length === 0) return;
     const idSet = new Set(ids);
-    await deleteGalleryAppsBatch(ids);
-    setGalleryApps((prev) => prev.filter((g) => !idSet.has(g.id)));
-    if (activeGalleryId && idSet.has(activeGalleryId)) {
-      setActiveGalleryId(null);
+    try {
+      await deleteGalleryAppsBatch(ids);
+      setGalleryApps((prev) => prev.filter((g) => !idSet.has(g.id)));
+      if (activeGalleryId && idSet.has(activeGalleryId)) {
+        setActiveGalleryId(null);
+      }
+      showNotice(
+        `Deleted ${ids.length} saved ${ids.length === 1 ? 'app' : 'apps'} from Gallery.`
+      );
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? `Could not delete selected apps: ${err.message}`
+          : 'Could not delete selected apps.'
+      );
     }
-    showNotice(
-      `Deleted ${ids.length} saved ${ids.length === 1 ? 'app' : 'apps'} from Gallery.`
-    );
   };
 
   const handleImportWorkspaceJson = async (file: File) => {
@@ -1021,21 +1122,22 @@ export default function ${componentName}() {
       if (!parsed || !Array.isArray(parsed.pieces)) {
         throw new Error('This file is not a valid AutoMind Studio workspace JSON.');
       }
+      const safePieces = sanitizePieces(parsed.pieces);
       const importedName = parsed.appName || file.name.replace(/\.workspace\.json$/i, '') || 'Imported App';
       const now = new Date().toISOString();
       const newId = `gallery_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const assembledImported = assembleCoherentAutoMindApp(
         importedName,
-        parsed.pieces,
+        safePieces,
         parsed.customEdges ?? []
       );
       const layoutImported = reconcileSuggestedLayout(
         parsed.suggestedLayout ?? null,
-        parsed.pieces,
+        safePieces,
         assembledImported.edges
       );
       const previewHtml = layoutImported.navItems.some((n) => n.pieceId)
-        ? buildSuggestedAppHtml(importedName, layoutImported, parsed.pieces)
+        ? buildSuggestedAppHtml(importedName, layoutImported, safePieces)
         : assembledImported.standaloneHtml;
 
       const entry: SavedGalleryApp = {
@@ -1044,13 +1146,14 @@ export default function ${componentName}() {
         notes: `Imported from ${file.name}`,
         savedAt: now,
         updatedAt: now,
-        pieceCount: parsed.pieces.length,
-        screenCount: parsed.pieces.filter((p) => p.role === 'screen').length,
+        pieceCount: safePieces.length,
+        screenCount: safePieces.filter((p) => p.role === 'screen').length,
         totalBytes: assembledImported.totalBytes,
         navStyle: layoutImported.navStyle,
         previewHtml,
         snapshot: {
           ...parsed,
+          pieces: safePieces,
           appName: importedName,
           activeGalleryId: newId,
         },
@@ -1079,17 +1182,18 @@ export default function ${componentName}() {
       if (!parsed || !Array.isArray(parsed.pieces)) {
         throw new Error('This file is not a valid AutoMind Studio workspace snapshot.');
       }
+      const safePieces = sanitizePieces(parsed.pieces);
       setAppName(parsed.appName || 'AutoMind');
       if (parsed.activeProfileId) setActiveProfileId(parsed.activeProfileId);
       if (parsed.customKeywordsText) setCustomKeywordsText(parsed.customKeywordsText);
-      setPieces(parsed.pieces);
+      setPieces(safePieces);
       setSkippedArchiveEntries(parsed.skippedArchiveEntries ?? []);
       setCustomEdges(parsed.customEdges ?? []);
       setCustomSuggestedLayout(parsed.suggestedLayout ?? null);
       setUniformReport(parsed.uniformReport ?? null);
       if (parsed.quantOptions) setQuantOptions(parsed.quantOptions);
       setSection('assembler');
-      showNotice(`Restored "${file.name}" (${parsed.pieces.length} pieces) from Google Drive.`);
+      showNotice(`Restored "${file.name}" (${safePieces.length} pieces) from Google Drive.`);
     } catch (err) {
       if (err instanceof DriveAuthError) {
         handleAuthExpiry();

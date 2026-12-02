@@ -77,7 +77,7 @@ export async function locateAutomatonAndAutoMindFiles(
   const params = new URLSearchParams({
     q,
     fields: FILE_FIELDS,
-    pageSize: '60',
+    pageSize: '100',
     orderBy: 'modifiedTime desc',
     includeItemsFromAllDrives: 'true',
     supportsAllDrives: 'true',
@@ -137,7 +137,7 @@ export async function listDriveFiles(
   const params = new URLSearchParams({
     q: clauses.join(' and '),
     fields: FILE_FIELDS,
-    pageSize: '40',
+    pageSize: '100',
     orderBy: 'folder,modifiedTime desc',
     includeItemsFromAllDrives: 'true',
     supportsAllDrives: 'true',
@@ -237,7 +237,7 @@ export async function fetchDriveFileContent(
       file.name
     );
 
-  if (!isTextLike && (file.size ?? 0) > 2_000_000) {
+  if (!isTextLike && (file.size ?? 0) > 25_000_000) {
     return JSON.stringify(
       {
         notice: 'Binary asset referenced by metadata',

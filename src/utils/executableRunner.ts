@@ -1,5 +1,11 @@
 import type { AssembledApp, MeshPiece, SuggestedLayoutConfig } from '../types/automind';
-import { buildActualScreenPreview } from './screenPreviewer';
+import {
+  buildActualScreenPreview,
+  escapeScriptClose,
+  isReactScreenPiece,
+  prepareSharedProjectBundle,
+  REACT_SCREEN_RUNNER_SCRIPT,
+} from './screenPreviewer';
 
 function escapeHtml(str: string): string {
   return str
@@ -9,25 +15,11 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function escapeScriptTag(str: string): string {
-  return str.replace(/<\/script/gi, '<\\/script');
-}
-
-/**
- * Injects a lightweight runtime telemetry & error bridge into an HTML screen
- * so the Executable Test Page receives live console output, uncaught errors,
- * click breadcrumbs, and mount timings via postMessage.
- */
-export function injectRuntimeTestBridge(
-  html: string,
-  sourceLabel: string,
-  sessionId: string
-): string {
+function buildBridgeScriptCode(sourceLabel: string, sessionId: string): string {
   const safeSource = JSON.stringify(sourceLabel);
   const safeSession = JSON.stringify(sessionId);
 
-  const bridgeScript = `<script>
-(function () {
+  return `(function () {
   var SOURCE = ${safeSource};
   var SESSION = ${safeSession};
   var t0 = performance.now();
@@ -99,8 +91,20 @@ export function injectRuntimeTestBridge(
       emit('error', 'Failed to dispatch test signal: ' + (e && e.message ? e.message : String(e)));
     }
   });
-})();
-</script>`;
+})();`;
+}
+
+/**
+ * Injects a lightweight runtime telemetry & error bridge into an HTML screen
+ * so the Executable Test Page receives live console output, uncaught errors,
+ * click breadcrumbs, and mount timings via postMessage.
+ */
+export function injectRuntimeTestBridge(
+  html: string,
+  sourceLabel: string,
+  sessionId: string
+): string {
+  const bridgeScript = `<script>\n${buildBridgeScriptCode(sourceLabel, sessionId)}\n</script>`;
 
   if (/<head[\s>]/i.test(html)) {
     return html.replace(/<head([^>]*)>/i, `<head$1>\n${bridgeScript}`);
@@ -112,9 +116,8 @@ export function injectRuntimeTestBridge(
 }
 
 /**
- * Builds an instrumented, live executable version of either:
- * - 'suggested': the assembled multi-screen app with remote screen switching & live smoke-test hooks
- * - 'signal-shell': the assembled Automaton Mesh Signal Shell runtime
+ * Builds an instrumented, live executable version using a single shared compiled bundle
+ * so running large multi-screen apps stays fast and memory-safe on mobile and desktop.
  */
 export function buildExecutableTestHtml(params: {
   appName: string;
@@ -131,12 +134,22 @@ export function buildExecutableTestHtml(params: {
   }
 
   const pieceMap = new Map(allPieces.map((p) => [p.id, p]));
+  const navPieces = layout.navItems
+    .map((item) => (item.pieceId ? pieceMap.get(item.pieceId) : undefined))
+    .filter((p): p is MeshPiece => Boolean(p));
+
+  const hasReactScreens = navPieces.some((p) => isReactScreenPiece(p));
+  const sharedBundle = hasReactScreens ? prepareSharedProjectBundle(allPieces) : null;
+
   const screenPayloads: Array<{
     navId: string;
     pieceId: string;
     label: string;
     fileName: string;
-    html: string;
+    kind: 'react-tsx' | 'html';
+    entryName?: string;
+    compileError?: string | null;
+    html?: string;
     visibleInNav: boolean;
     isHome: boolean;
     quickLinks: Array<{ label: string; targetNavId?: string; externalUrl?: string }>;
@@ -146,8 +159,7 @@ export function buildExecutableTestHtml(params: {
     if (!item.pieceId) continue;
     const piece = pieceMap.get(item.pieceId);
     if (!piece) continue;
-    const preview = buildActualScreenPreview(piece, allPieces);
-    const instrumentedScreenHtml = injectRuntimeTestBridge(preview.html, item.label, sessionId);
+
     const outgoing = layout.screenLinks
       .filter((lnk) => lnk.fromPieceId === piece.id)
       .map((lnk) => {
@@ -162,16 +174,34 @@ export function buildExecutableTestHtml(params: {
       })
       .filter((l) => Boolean(l.targetNavId || l.externalUrl));
 
-    screenPayloads.push({
-      navId: item.id,
-      pieceId: piece.id,
-      label: item.label,
-      fileName: piece.name,
-      html: instrumentedScreenHtml,
-      visibleInNav: item.visibleInNav,
-      isHome: item.isHome,
-      quickLinks: outgoing,
-    });
+    if (isReactScreenPiece(piece) && sharedBundle) {
+      screenPayloads.push({
+        navId: item.id,
+        pieceId: piece.id,
+        label: item.label,
+        fileName: piece.name,
+        kind: 'react-tsx',
+        entryName: piece.name,
+        compileError: sharedBundle.compileErrors[piece.name] ?? null,
+        visibleInNav: item.visibleInNav,
+        isHome: item.isHome,
+        quickLinks: outgoing,
+      });
+    } else {
+      const preview = buildActualScreenPreview(piece, allPieces);
+      const instrumentedScreenHtml = injectRuntimeTestBridge(preview.html, item.label, sessionId);
+      screenPayloads.push({
+        navId: item.id,
+        pieceId: piece.id,
+        label: item.label,
+        fileName: piece.name,
+        kind: 'html',
+        html: instrumentedScreenHtml,
+        visibleInNav: item.visibleInNav,
+        isHome: item.isHome,
+        quickLinks: outgoing,
+      });
+    }
   }
 
   const externalNavItems = layout.navItems
@@ -185,7 +215,7 @@ export function buildExecutableTestHtml(params: {
   const defaultNavId =
     screenPayloads.find((s) => s.isHome)?.navId ?? screenPayloads[0]?.navId ?? '';
 
-  const payloadJson = escapeScriptTag(
+  const payloadJson = escapeScriptClose(
     JSON.stringify({
       appName,
       sessionId,
@@ -194,6 +224,14 @@ export function buildExecutableTestHtml(params: {
       defaultNavId,
       screens: screenPayloads,
       externalNavItems,
+      sharedBundle: sharedBundle
+        ? {
+            compiledModules: sharedBundle.compiledModules,
+            jsonModules: sharedBundle.jsonModules,
+            siblingCss: sharedBundle.siblingCss,
+          }
+        : null,
+      reactRunnerScript: hasReactScreens ? REACT_SCREEN_RUNNER_SCRIPT : '',
     })
   );
 
@@ -267,6 +305,46 @@ export function buildExecutableTestHtml(params: {
       var APP = ${payloadJson};
       var shell = document.getElementById('shell');
       var activeNavId = APP.defaultNavId;
+
+      function escapeScriptClose(str) {
+        return String(str).replace(/<\\/script/gi, '<\\\\/script');
+      }
+
+      function buildBridgeForScreen(sourceLabel) {
+        var s = JSON.stringify(sourceLabel);
+        var sess = JSON.stringify(APP.sessionId);
+        return '(function(){var SOURCE=' + s + ';var SESSION=' + sess + ';var t0=performance.now();' +
+          'function fmt(a){if(a===null)return "null";if(a===undefined)return "undefined";if(typeof a==="string")return a;if(a instanceof Error)return a.message||String(a);try{return JSON.stringify(a)}catch(e){return String(a)}}' +
+          'function emit(l,m,x){try{var t=window.top||window.parent;if(t&&t!==window){t.postMessage({type:"AUTOMIND_TEST_EVENT",sessionId:SESSION,source:SOURCE,level:l,message:String(m||""),extra:x||null},"*")}}catch(e){}}' +
+          '["log","info","warn","error"].forEach(function(m){var o=console[m];console[m]=function(){var a=Array.prototype.slice.call(arguments);emit(m,a.map(fmt).join(" "));if(o)return o.apply(console,arguments)}});' +
+          'window.addEventListener("error",function(ev){emit("error",(ev.message||"Runtime error")+(ev.lineno?" (:"+ev.lineno+")":""))});' +
+          'window.addEventListener("unhandledrejection",function(ev){emit("error","Unhandled promise rejection: "+(ev.reason instanceof Error?ev.reason.message:fmt(ev.reason)))});' +
+          'window.addEventListener("DOMContentLoaded",function(){var ms=Math.max(1,Math.round(performance.now()-t0));emit("nav","Loaded "+SOURCE+" in "+ms+"ms",{kind:"screen-ready",loadMs:ms})});' +
+          'document.addEventListener("click",function(ev){var el=ev.target&&ev.target.closest?ev.target.closest("button,a,[role=button],input[type=submit]"):null;if(!el)return;var lbl=(el.innerText||el.getAttribute("aria-label")||el.value||el.tagName).trim().slice(0,60);if(lbl)emit("event","Clicked \\""+lbl+"\\"")},true);' +
+          'window.addEventListener("message",function(ev){var d=ev.data;if(!d||d.type!=="AUTOMIND_TEST_SIGNAL")return;try{window.dispatchEvent(new CustomEvent(d.eventName||"automind:signal",{detail:d.payload}));emit("event","Received test signal \\""+(d.eventName||"automind:signal")+"\\"")}catch(e){emit("error","Signal error: "+String(e))}});' +
+          '})();';
+      }
+
+      function buildScreenHtml(screen) {
+        if (screen.kind !== 'react-tsx' || !APP.sharedBundle) {
+          return screen.html || '';
+        }
+        var dataPayload = escapeScriptClose(JSON.stringify({
+          entryName: screen.entryName,
+          compiledModules: APP.sharedBundle.compiledModules,
+          jsonModules: APP.sharedBundle.jsonModules,
+          compileError: screen.compileError || null
+        }));
+        return '<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />' +
+          '<script>' + buildBridgeForScreen(screen.label) + '<\\/script>' +
+          '<script src="https://cdn.tailwindcss.com"><\\/script>' +
+          '<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"><\\/script>' +
+          '<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"><\\/script>' +
+          '<style>body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#fff;color:#0f172a}.preview-error{padding:20px;font-family:ui-monospace,monospace;font-size:12px;color:#991b1b;background:#fef2f2;border-bottom:1px solid #fecaca;white-space:pre-wrap}' +
+          (APP.sharedBundle.siblingCss || '') + '</style></head><body><div id="root"></div>' +
+          '<script>window.__AUTOMIND_SCREEN_DATA__ = ' + dataPayload + ';<\\/script>' +
+          '<script>' + escapeScriptClose(APP.reactRunnerScript || '') + '<\\/script></body></html>';
+      }
 
       function emitHost(level, source, message, extra) {
         try {
@@ -387,7 +465,7 @@ export function buildExecutableTestHtml(params: {
           navId: found.navId,
           label: found.label
         });
-        stageFrame.srcdoc = found.html;
+        stageFrame.srcdoc = buildScreenHtml(found);
 
         if (found.quickLinks && found.quickLinks.length > 0) {
           quickBar.style.display = 'flex';
