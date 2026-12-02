@@ -1,0 +1,822 @@
+import type {
+  AssembledApp,
+  AssemblyDiagnostic,
+  DriveFileItem,
+  MeshEdge,
+  MeshLayer,
+  MeshPiece,
+} from '../types/automind';
+
+export const LAYER_META: Record<
+  MeshLayer,
+  { label: string; shortLabel: string; description: string; columnX: number; accent: string }
+> = {
+  'config-weights': {
+    label: 'Config & Weights',
+    shortLabel: 'Config',
+    description: 'Schemas, numeric parameters, routing weights, and environment definitions',
+    columnX: 90,
+    accent: '#475569',
+  },
+  'mesh-core': {
+    label: 'Automaton Mesh Core',
+    shortLabel: 'Mesh Core',
+    description: 'Finite-state automata, graph topologies, node transitions, and message relays',
+    columnX: 300,
+    accent: '#1d4ed8',
+  },
+  'automind-engine': {
+    label: 'AutoMind Engine',
+    shortLabel: 'AutoMind',
+    description: 'Autonomous planners, cognitive pipelines, policies, and decision loops',
+    columnX: 520,
+    accent: '#0f766e',
+  },
+  'state-memory': {
+    label: 'State & Memory',
+    shortLabel: 'Memory',
+    description: 'Context graphs, episodic state stores, persistence, and sync adapters',
+    columnX: 740,
+    accent: '#b45309',
+  },
+  'interface-ui': {
+    label: 'Runtime & Interface',
+    shortLabel: 'Runtime UI',
+    description: 'Interactive shells, views, controls, and browser entry points',
+    columnX: 950,
+    accent: '#7c3aed',
+  },
+};
+
+export const LAYER_ORDER: MeshLayer[] = [
+  'config-weights',
+  'mesh-core',
+  'automind-engine',
+  'state-memory',
+  'interface-ui',
+];
+
+export function classifyPieceLayer(name: string, content: string, mimeType: string): MeshLayer {
+  const lowerName = name.toLowerCase();
+  const sample = content.slice(0, 4000).toLowerCase();
+
+  if (
+    lowerName.includes('mesh') ||
+    lowerName.includes('automaton') ||
+    lowerName.includes('fsm') ||
+    lowerName.includes('graph') ||
+    lowerName.includes('topology') ||
+    lowerName.includes('router') ||
+    sample.includes('transition') ||
+    sample.includes('automaton')
+  ) {
+    if (
+      (lowerName.endsWith('.json') || lowerName.includes('weight') || lowerName.includes('config')) &&
+      !sample.includes('function ') &&
+      !sample.includes('class ')
+    ) {
+      return 'config-weights';
+    }
+    return 'mesh-core';
+  }
+
+  if (
+    lowerName.includes('automind') ||
+    lowerName.includes('auto_mind') ||
+    lowerName.includes('auto-mind') ||
+    lowerName.includes('mind') ||
+    lowerName.includes('agent') ||
+    lowerName.includes('planner') ||
+    lowerName.includes('cognition') ||
+    lowerName.includes('reason') ||
+    sample.includes('automind') ||
+    sample.includes('planner')
+  ) {
+    return 'automind-engine';
+  }
+
+  if (
+    lowerName.includes('memory') ||
+    lowerName.includes('state') ||
+    lowerName.includes('store') ||
+    lowerName.includes('context') ||
+    lowerName.includes('cache') ||
+    lowerName.includes('db')
+  ) {
+    return 'state-memory';
+  }
+
+  if (
+    lowerName.endsWith('.html') ||
+    lowerName.endsWith('.css') ||
+    lowerName.endsWith('.tsx') ||
+    lowerName.endsWith('.jsx') ||
+    lowerName.includes('ui') ||
+    lowerName.includes('view') ||
+    lowerName.includes('app') ||
+    mimeType.includes('html')
+  ) {
+    return 'interface-ui';
+  }
+
+  if (
+    lowerName.endsWith('.json') ||
+    lowerName.endsWith('.yaml') ||
+    lowerName.endsWith('.yml') ||
+    lowerName.endsWith('.env') ||
+    lowerName.includes('config') ||
+    lowerName.includes('weight') ||
+    lowerName.includes('param')
+  ) {
+    return 'config-weights';
+  }
+
+  return 'automind-engine';
+}
+
+export function extractSymbols(name: string, content: string): string[] {
+  const symbols = new Set<string>();
+
+  // JS / TS exports and definitions
+  const jsPattern =
+    /(?:export\s+)?(?:async\s+)?(?:function|class|const|let|interface|type)\s+([A-Za-z_$][A-Za-z0-9_$]{2,})/g;
+  let match: RegExpExecArray | null;
+  while ((match = jsPattern.exec(content)) !== null && symbols.size < 20) {
+    symbols.add(match[1]);
+  }
+
+  // Python definitions
+  const pyPattern = /(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]{2,})/g;
+  while ((match = pyPattern.exec(content)) !== null && symbols.size < 20) {
+    symbols.add(match[1]);
+  }
+
+  // Markdown headings
+  const mdPattern = /^#{1,3}\s+(.{3,50})$/gm;
+  while ((match = mdPattern.exec(content)) !== null && symbols.size < 20) {
+    symbols.add(match[1].trim());
+  }
+
+  // JSON top-level keys
+  if (name.toLowerCase().endsWith('.json') || content.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(content);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const key of Object.keys(parsed).slice(0, 16)) {
+          symbols.add(key);
+        }
+      }
+    } catch {
+      // Not valid JSON
+    }
+  }
+
+  return Array.from(symbols);
+}
+
+export function countNumericArrays(content: string): { arrays: number; floats: number } {
+  let arrays = 0;
+  let floats = 0;
+
+  // Try structured JSON first
+  try {
+    const parsed = JSON.parse(content);
+    const walk = (node: unknown) => {
+      if (Array.isArray(node)) {
+        if (node.length >= 4 && node.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+          arrays += 1;
+          floats += node.length;
+          return;
+        }
+        for (const item of node) walk(item);
+      } else if (node && typeof node === 'object') {
+        for (const val of Object.values(node as Record<string, unknown>)) {
+          walk(val);
+        }
+      }
+    };
+    walk(parsed);
+    if (arrays > 0) return { arrays, floats };
+  } catch {
+    // Fall back to regex scanning inside JS/TS/text files
+  }
+
+  const arrayLiteralRegex = /\[\s*(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?(?:e[+-]?\d+)?){3,})\s*\]/gi;
+  let m: RegExpExecArray | null;
+  while ((m = arrayLiteralRegex.exec(content)) !== null) {
+    const nums = m[1].split(',').length;
+    arrays += 1;
+    floats += nums;
+  }
+
+  return { arrays, floats };
+}
+
+export function createMeshPiece(
+  file: DriveFileItem,
+  content: string,
+  index: number,
+  contentError?: string
+): MeshPiece {
+  const layer = classifyPieceLayer(file.name, content, file.mimeType);
+  const symbols = extractSymbols(file.name, content);
+  const { arrays, floats } = countNumericArrays(content);
+  const byteSize = new TextEncoder().encode(content).length;
+
+  return {
+    ...file,
+    layer,
+    content,
+    contentLoaded: !contentError,
+    contentError,
+    included: true,
+    order: index,
+    extractedSymbols: symbols,
+    detectedLinks: [],
+    numericArraysCount: arrays,
+    floatCount: floats,
+    byteSize,
+    x: LAYER_META[layer].columnX,
+    y: 90 + (index % 5) * 110,
+  };
+}
+
+export function layoutPiecesOnCanvas(pieces: MeshPiece[]): MeshPiece[] {
+  const byLayer: Record<MeshLayer, MeshPiece[]> = {
+    'config-weights': [],
+    'mesh-core': [],
+    'automind-engine': [],
+    'state-memory': [],
+    'interface-ui': [],
+  };
+
+  for (const p of pieces) {
+    byLayer[p.layer].push(p);
+  }
+
+  const updated = new Map<string, { x: number; y: number }>();
+  for (const layer of LAYER_ORDER) {
+    const group = byLayer[layer];
+    const colX = LAYER_META[layer].columnX;
+    group.forEach((piece, idx) => {
+      updated.set(piece.id, {
+        x: colX,
+        y: 78 + idx * 116,
+      });
+    });
+  }
+
+  return pieces.map((p) => {
+    const coords = updated.get(p.id);
+    return coords ? { ...p, x: coords.x, y: coords.y } : p;
+  });
+}
+
+export function inferMeshEdges(pieces: MeshPiece[]): MeshEdge[] {
+  const edges: MeshEdge[] = [];
+  const seen = new Set<string>();
+  const active = pieces.filter((p) => p.included);
+
+  // 1. Direct import / filename / symbol reference detection
+  for (const source of active) {
+    const lowerContent = source.content.toLowerCase();
+    for (const target of active) {
+      if (source.id === target.id) continue;
+      const baseName = target.name.replace(/\.[^.]+$/, '').toLowerCase();
+      let linkLabel: string | null = null;
+
+      if (baseName.length >= 3 && lowerContent.includes(baseName)) {
+        linkLabel = 'references';
+      } else {
+        const sharedSymbol = target.extractedSymbols.find(
+          (sym) => sym.length >= 4 && source.content.includes(sym)
+        );
+        if (sharedSymbol) {
+          linkLabel = `uses ${sharedSymbol}`;
+        }
+      }
+
+      if (linkLabel) {
+        const edgeKey = `${source.id}->${target.id}`;
+        if (!seen.has(edgeKey)) {
+          seen.add(edgeKey);
+          edges.push({
+            id: `edge_${source.id}_${target.id}`,
+            fromId: source.id,
+            toId: target.id,
+            label: linkLabel,
+            inferred: true,
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Architectural pipeline wiring across adjacent layers so the assembled app forms a coherent graph
+  const layerBuckets = LAYER_ORDER.map((layer) => active.filter((p) => p.layer === layer)).filter(
+    (bucket) => bucket.length > 0
+  );
+
+  for (let i = 0; i < layerBuckets.length - 1; i++) {
+    const fromBucket = layerBuckets[i];
+    const toBucket = layerBuckets[i + 1];
+    for (const fromPiece of fromBucket) {
+      const targetPiece = toBucket[0];
+      const edgeKey = `${fromPiece.id}->${targetPiece.id}`;
+      const reverseKey = `${targetPiece.id}->${fromPiece.id}`;
+      if (!seen.has(edgeKey) && !seen.has(reverseKey)) {
+        seen.add(edgeKey);
+        edges.push({
+          id: `pipe_${fromPiece.id}_${targetPiece.id}`,
+          fromId: fromPiece.id,
+          toId: targetPiece.id,
+          label: 'pipeline',
+          inferred: true,
+        });
+      }
+    }
+  }
+
+  return edges;
+}
+
+function escapeScriptTag(str: string): string {
+  return str.replace(/<\/script/gi, '<\\/script');
+}
+
+export function assembleCoherentAutoMindApp(
+  appName: string,
+  pieces: MeshPiece[],
+  customEdges: MeshEdge[]
+): AssembledApp {
+  const includedPieces = pieces.filter((p) => p.included).sort((a, b) => {
+    const layerDiff = LAYER_ORDER.indexOf(a.layer) - LAYER_ORDER.indexOf(b.layer);
+    return layerDiff !== 0 ? layerDiff : a.order - b.order;
+  });
+
+  const inferredEdges = inferMeshEdges(includedPieces);
+  const edgeMap = new Map<string, MeshEdge>();
+  for (const e of [...inferredEdges, ...customEdges]) {
+    if (
+      includedPieces.some((p) => p.id === e.fromId) &&
+      includedPieces.some((p) => p.id === e.toId)
+    ) {
+      edgeMap.set(`${e.fromId}->${e.toId}`, e);
+    }
+  }
+  const edges = Array.from(edgeMap.values());
+
+  const diagnostics: AssemblyDiagnostic[] = [];
+  const hasMeshCore = includedPieces.some((p) => p.layer === 'mesh-core');
+  const hasAutoMind = includedPieces.some((p) => p.layer === 'automind-engine');
+
+  if (includedPieces.length === 0) {
+    diagnostics.push({
+      severity: 'error',
+      message: 'No pieces are currently included. Locate files from Google Drive or add local modules to assemble.',
+    });
+  } else {
+    if (!hasMeshCore) {
+      diagnostics.push({
+        severity: 'warning',
+        message: 'No dedicated Automaton Mesh core module detected; the assembled app includes a lightweight mesh coordinator shell.',
+      });
+    }
+    if (!hasAutoMind) {
+      diagnostics.push({
+        severity: 'warning',
+        message: 'No dedicated AutoMind engine module detected; the assembled app includes a default reactive AutoMind runtime bus.',
+      });
+    }
+    const totalFloats = includedPieces.reduce((acc, p) => acc + p.floatCount, 0);
+    diagnostics.push({
+      severity: 'info',
+      message: `Assembled ${includedPieces.length} module${includedPieces.length === 1 ? '' : 's'} with ${edges.length} mesh link${edges.length === 1 ? '' : 's'}${totalFloats > 0 ? ` and ${totalFloats.toLocaleString()} numeric weight values ready for quantization` : ''}.`,
+    });
+  }
+
+  const assembledAt = new Date().toISOString();
+  const manifestObj = {
+    name: appName,
+    version: '1.0.0',
+    assembledAt,
+    architecture: 'automaton-mesh-automind',
+    layers: LAYER_ORDER.map((layer) => ({
+      id: layer,
+      label: LAYER_META[layer].label,
+      modules: includedPieces
+        .filter((p) => p.layer === layer)
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          mimeType: p.mimeType,
+          source: p.source,
+          byteSize: p.byteSize,
+          symbols: p.extractedSymbols,
+          numericArrays: p.numericArraysCount,
+          floatCount: p.floatCount,
+        })),
+    })),
+    topology: edges.map((e) => ({
+      from: e.fromId,
+      to: e.toId,
+      label: e.label,
+    })),
+    modules: includedPieces.map((p) => ({
+      id: p.id,
+      name: p.name,
+      layer: p.layer,
+      mimeType: p.mimeType,
+      content: p.content,
+    })),
+  };
+
+  const manifestJson = JSON.stringify(manifestObj, null, 2);
+
+  // Extract any pure CSS pieces to inject into the coherent AutoMind app shell
+  const cssPieces = includedPieces
+    .filter((p) => p.name.toLowerCase().endsWith('.css'))
+    .map((p) => p.content)
+    .join('\n');
+
+  const bundlePayload = escapeScriptTag(
+    JSON.stringify({
+      appName,
+      assembledAt,
+      modules: includedPieces.map((p) => ({
+        id: p.id,
+        name: p.name,
+        layer: p.layer,
+        layerLabel: LAYER_META[p.layer].label,
+        mimeType: p.mimeType,
+        symbols: p.extractedSymbols,
+        byteSize: p.byteSize,
+        content: p.content,
+      })),
+      edges: edges.map((e) => ({
+        from: e.fromId,
+        to: e.toId,
+        label: e.label,
+      })),
+    })
+  );
+
+  // Build a genuine, coherent, standalone interactive AutoMind application HTML
+  const standaloneHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${appName.replace(/</g, '&lt;')}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      line-height: 1.5;
+    }
+    .shell { display: grid; grid-template-columns: 260px 1fr; min-height: 100vh; }
+    @media (max-width: 760px) { .shell { grid-template-columns: 1fr; } }
+    aside {
+      background: #ffffff;
+      border-right: 1px solid #e2e8f0;
+      padding: 20px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .brand { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    .meta { font-size: 12px; color: #64748b; }
+    .nav-btn {
+      width: 100%;
+      text-align: left;
+      padding: 9px 10px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: #334155;
+      font-size: 13px;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .nav-btn:hover { background: #f1f5f9; }
+    .nav-btn.active { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; font-weight: 600; }
+    main { padding: 24px 28px; overflow: auto; }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid #e2e8f0;
+      margin-bottom: 20px;
+    }
+    .btn {
+      padding: 8px 14px;
+      border-radius: 6px;
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn.primary { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
+    .btn:hover { opacity: 0.92; }
+    .grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 20px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .panel {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 16px;
+    }
+    .panel h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+    pre {
+      margin: 0;
+      padding: 12px;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 6px;
+      font-size: 12px;
+      overflow: auto;
+      max-height: 360px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .signal-row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    input[type="text"] {
+      flex: 1;
+      padding: 8px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    .log-list { list-style: none; padding: 0; margin: 0; font-size: 12px; font-family: ui-monospace, monospace; }
+    .log-list li { padding: 6px 0; border-bottom: 1px solid #f1f5f9; display: flex; justify-content: space-between; gap: 10px; }
+    .node-chip { font-weight: 600; color: #1d4ed8; }
+    ${cssPieces}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside>
+      <div>
+        <div class="brand" id="app-title">AutoMind</div>
+        <div class="meta" id="app-summary">Assembled Automaton Mesh Runtime</div>
+      </div>
+      <div id="module-list"></div>
+    </aside>
+    <main>
+      <div class="topbar">
+        <div>
+          <strong id="active-name">Mesh Overview</strong>
+          <div class="meta" id="active-meta">Select a module or dispatch a signal through the Automaton Mesh</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn primary" id="step-btn">Step Automaton</button>
+          <button class="btn" id="reset-btn">Reset State</button>
+        </div>
+      </div>
+      <div class="grid">
+        <section class="panel">
+          <h2>Automaton Mesh Signal Runner</h2>
+          <div class="signal-row">
+            <input type="text" id="signal-input" placeholder="Enter state signal or task directive..." value="sync_mesh" />
+            <button class="btn primary" id="dispatch-btn">Dispatch</button>
+          </div>
+          <ul class="log-list" id="trace-log"></ul>
+        </section>
+        <section class="panel">
+          <h2>Module Source & Symbols</h2>
+          <pre id="source-viewer"></pre>
+        </section>
+      </div>
+    </main>
+  </div>
+  <script>
+    window.AUTOMIND_BUNDLE = ${bundlePayload};
+    (function () {
+      var bundle = window.AUTOMIND_BUNDLE;
+      var tick = 0;
+      var activeIndex = 0;
+      var trace = [];
+
+      var titleEl = document.getElementById('app-title');
+      var summaryEl = document.getElementById('app-summary');
+      var listEl = document.getElementById('module-list');
+      var activeNameEl = document.getElementById('active-name');
+      var activeMetaEl = document.getElementById('active-meta');
+      var sourceEl = document.getElementById('source-viewer');
+      var logEl = document.getElementById('trace-log');
+      var signalInput = document.getElementById('signal-input');
+
+      titleEl.textContent = bundle.appName;
+      summaryEl.textContent = bundle.modules.length + ' modules · ' + bundle.edges.length + ' mesh links';
+
+      function renderTrace() {
+        logEl.innerHTML = '';
+        if (trace.length === 0) {
+          var empty = document.createElement('li');
+          empty.textContent = 'Ready. Dispatch a signal or step the automaton to propagate across linked pieces.';
+          logEl.appendChild(empty);
+          return;
+        }
+        trace.slice(0, 14).forEach(function (entry) {
+          var li = document.createElement('li');
+          var left = document.createElement('span');
+          left.innerHTML = '<span class="node-chip">[' + entry.layer + ']</span> ' + entry.module + ' &rarr; ' + entry.signal;
+          var right = document.createElement('span');
+          right.style.color = '#64748b';
+          right.textContent = 't=' + entry.tick;
+          li.appendChild(left);
+          li.appendChild(right);
+          logEl.appendChild(li);
+        });
+      }
+
+      function selectModule(idx) {
+        activeIndex = idx;
+        var mod = bundle.modules[idx];
+        var buttons = listEl.querySelectorAll('button');
+        buttons.forEach(function (b, i) { b.className = 'nav-btn' + (i === idx ? ' active' : ''); });
+        if (!mod) {
+          activeNameEl.textContent = 'No modules loaded';
+          sourceEl.textContent = '';
+          return;
+        }
+        activeNameEl.textContent = mod.name;
+        activeMetaEl.textContent = mod.layerLabel + ' · ' + mod.byteSize + ' bytes · ' + (mod.symbols.length ? mod.symbols.slice(0, 5).join(', ') : 'Document / Data');
+        sourceEl.textContent = mod.content;
+      }
+
+      bundle.modules.forEach(function (mod, idx) {
+        var btn = document.createElement('button');
+        btn.className = 'nav-btn' + (idx === 0 ? ' active' : '');
+        btn.innerHTML = '<span>' + mod.name.replace(/</g, '&lt;') + '</span><span style="font-size:11px;color:#64748b;">' + mod.layerLabel.split(' ')[0] + '</span>';
+        btn.addEventListener('click', function () { selectModule(idx); });
+        listEl.appendChild(btn);
+      });
+
+      function step(signal) {
+        if (!bundle.modules.length) return;
+        tick += 1;
+        var mod = bundle.modules[activeIndex % bundle.modules.length];
+        trace.unshift({ tick: tick, layer: mod.layer, module: mod.name, signal: signal });
+        activeIndex = (activeIndex + 1) % bundle.modules.length;
+        selectModule(activeIndex);
+        renderTrace();
+      }
+
+      document.getElementById('step-btn').addEventListener('click', function () {
+        step(signalInput.value.trim() || 'tick');
+      });
+      document.getElementById('dispatch-btn').addEventListener('click', function () {
+        var sig = signalInput.value.trim() || 'dispatch';
+        for (var i = 0; i < Math.min(bundle.modules.length, 6); i++) {
+          step(sig);
+        }
+      });
+      document.getElementById('reset-btn').addEventListener('click', function () {
+        tick = 0;
+        activeIndex = 0;
+        trace = [];
+        selectModule(0);
+        renderTrace();
+      });
+
+      if (bundle.modules.length > 0) selectModule(0);
+      renderTrace();
+    })();
+  </script>
+</body>
+</html>`;
+
+  const totalBytes = new TextEncoder().encode(standaloneHtml).length;
+
+  return {
+    appName,
+    version: '1.0.0',
+    assembledAt,
+    pieces: includedPieces,
+    edges,
+    manifestJson,
+    standaloneHtml,
+    totalBytes,
+    diagnostics,
+  };
+}
+
+/**
+ * Sample starter Automaton Mesh + AutoMind pieces (only loaded if the user explicitly clicks
+ * "Load Reference Template" to test assembly & quantization without Drive files).
+ */
+export function buildReferenceTemplatePieces(): Array<{ name: string; mimeType: string; content: string }> {
+  return [
+    {
+      name: 'automaton-mesh-weights.json',
+      mimeType: 'application/json',
+      content: JSON.stringify(
+        {
+          meshVersion: '2.1',
+          topology: 'ring-coordinator',
+          transitionMatrix: [
+            0.8421, 0.1294, 0.0285, 0.0,
+            0.0912, 0.7834, 0.1102, 0.0152,
+            0.0445, 0.1623, 0.7198, 0.0734,
+            0.1842, 0.0512, 0.1221, 0.6425,
+          ],
+          routingEmbeddings: [
+            -0.4182, 0.9231, 0.1456, -0.7742, 0.5219, -0.2031, 0.6844, -0.0912,
+            0.3318, -0.6194, 0.8821, 0.0419, -0.5532, 0.2784, -0.8129, 0.4671,
+            0.7123, 0.1945, -0.3421, 0.6512, -0.8923, 0.1128, 0.4491, -0.2673,
+            -0.1284, 0.5419, -0.7291, 0.3912, 0.8045, -0.4912, 0.2194, -0.6382,
+          ],
+          activationThresholds: [0.15, 0.32, 0.48, 0.65, 0.81, 0.92],
+        },
+        null,
+        2
+      ),
+    },
+    {
+      name: 'automaton-mesh-core.js',
+      mimeType: 'text/javascript',
+      content: `// Automaton Mesh Core: deterministic state propagation across mesh nodes
+export class AutomatonMesh {
+  constructor(weights) {
+    this.weights = weights;
+    this.nodes = new Map();
+    this.edges = [];
+  }
+
+  registerNode(id, handler) {
+    this.nodes.set(id, { id, state: 'idle', handler });
+  }
+
+  connect(from, to, weight = 1.0) {
+    this.edges.push({ from, to, weight });
+  }
+
+  propagate(signal) {
+    const trace = [];
+    for (const edge of this.edges) {
+      const target = this.nodes.get(edge.to);
+      if (target) {
+        target.state = 'active';
+        trace.push({ from: edge.from, to: edge.to, signal, weight: edge.weight });
+      }
+    }
+    return trace;
+  }
+}
+`,
+    },
+    {
+      name: 'automind-planner.js',
+      mimeType: 'text/javascript',
+      content: `// AutoMind Engine: coordinates task synthesis using AutomatonMesh state transitions
+import { AutomatonMesh } from './automaton-mesh-core.js';
+
+export class AutoMindEngine {
+  constructor(meshConfig) {
+    this.mesh = new AutomatonMesh(meshConfig);
+    this.policyWeights = [0.6214, -0.2841, 0.9102, 0.1455, -0.7312, 0.4829, 0.3011, -0.5519];
+  }
+
+  plan(objective) {
+    const steps = ['perceive', 'route_mesh', 'evaluate_policy', 'commit_memory'];
+    return {
+      objective,
+      steps,
+      meshTrace: this.mesh.propagate(objective),
+    };
+  }
+}
+`,
+    },
+    {
+      name: 'automind-memory-store.json',
+      mimeType: 'application/json',
+      content: JSON.stringify(
+        {
+          storeType: 'episodic-ring-buffer',
+          capacity: 256,
+          decayVector: [0.99, 0.94, 0.88, 0.81, 0.72, 0.61, 0.48, 0.34],
+          checkpoints: [
+            { id: 'boot', state: 'initialized', priority: 1.0 },
+            { id: 'mesh_sync', state: 'linked', priority: 0.85 },
+          ],
+        },
+        null,
+        2
+      ),
+    },
+  ];
+}

@@ -1,0 +1,6 @@
+{
+  "name": "AutoMind Studio",
+  "description": "Locate Automaton Mesh and AutoMind pieces in Google Drive, assemble them into a coherent application, and quantize the resulting app for compact edge deployment.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

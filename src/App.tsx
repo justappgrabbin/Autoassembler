@@ -1,0 +1,1008 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  BookOpen,
+  CheckCircle2,
+  Cpu,
+  HardDrive,
+  Layers,
+  LogOut,
+  Menu,
+  X,
+} from 'lucide-react';
+import {
+  getAccessToken,
+  googleSignIn,
+  initAuth,
+  logout,
+} from './services/googleAuth';
+import {
+  DriveAuthError,
+  fetchDriveFileArrayBuffer,
+  fetchDriveFileContent,
+  listDriveFiles,
+  listSavedArtifacts,
+  locateAutomatonAndAutoMindFiles,
+  uploadArtifactToDrive,
+} from './services/googleDrive';
+import { extractPiecesFromZipBuffer, isZipFileItem } from './utils/zipExtractor';
+import type {
+  DriveFileItem,
+  MeshEdge,
+  MeshLayer,
+  MeshPiece,
+  PendingDriveWrite,
+  QuantizationOptions,
+} from './types/automind';
+import {
+  assembleCoherentAutoMindApp,
+  buildReferenceTemplatePieces,
+  countNumericArrays,
+  createMeshPiece,
+  extractSymbols,
+  layoutPiecesOnCanvas,
+} from './utils/meshAssembler';
+import { DriveConfirmModal } from './components/DriveConfirmModal';
+import { DriveLocatorView } from './components/DriveLocatorView';
+import { GoogleSignInButton } from './components/GoogleSignInButton';
+import { MeshAssemblerView } from './components/MeshAssemblerView';
+import { AppQuantizerView } from './components/AppQuantizerView';
+import { SavedArtifactsView } from './components/SavedArtifactsView';
+
+type ActiveSection = 'locator' | 'assembler' | 'quantizer' | 'artifacts';
+
+interface FolderCrumb {
+  id: string;
+  name: string;
+}
+
+const SECTION_LABELS: Record<ActiveSection, string> = {
+  locator: 'Drive Locator',
+  assembler: 'Mesh Assembler',
+  quantizer: 'App Quantizer',
+  artifacts: 'Saved & Guide',
+};
+
+export default function App() {
+  const [section, setSection] = useState<ActiveSection>('locator');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  // Auth state (token strictly cached in memory inside googleAuth.ts + React state)
+  const [user, setUser] = useState<User | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Drive Locator state
+  const [locatorMode, setLocatorMode] = useState<'auto' | 'browse'>('auto');
+  const [driveFiles, setDriveFiles] = useState<DriveFileItem[]>([]);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [driveError, setDriveError] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
+  const [mimeFilter, setMimeFilter] = useState<'all' | 'folders' | 'archives' | 'code' | 'docs'>('all');
+  const [folderPath, setFolderPath] = useState<FolderCrumb[]>([]);
+  const [isImporting, setIsImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<string | null>(null);
+  const [importedArchiveIds, setImportedArchiveIds] = useState<Set<string>>(new Set());
+
+  // Mesh Assembler state
+  const [appName, setAppName] = useState('AutoMind');
+  const [pieces, setPieces] = useState<MeshPiece[]>([]);
+  const [customEdges, setCustomEdges] = useState<MeshEdge[]>([]);
+
+  // App Quantizer state
+  const [quantOptions, setQuantOptions] = useState<QuantizationOptions>({
+    bitWidth: 'int8',
+    symmetric: false,
+    stripComments: true,
+    minifyWhitespace: true,
+    internJsonKeys: true,
+    pruneEmptyMetadata: true,
+    embedDequantizerShim: true,
+  });
+
+  // Saved Drive Artifacts & Confirmation Modal state
+  const [savedArtifacts, setSavedArtifacts] = useState<DriveFileItem[]>([]);
+  const [artifactsLoading, setArtifactsLoading] = useState(false);
+  const [artifactsError, setArtifactsError] = useState<string | null>(null);
+  const [pendingWrite, setPendingWrite] = useState<PendingDriveWrite | null>(null);
+  const [isWritingDrive, setIsWritingDrive] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const isAuthenticated = Boolean(user && accessToken);
+
+  const showNotice = useCallback((message: string) => {
+    setStatusNotice(message);
+    window.setTimeout(() => {
+      setStatusNotice((curr) => (curr === message ? null : curr));
+    }, 5000);
+  }, []);
+
+  const handleAuthExpiry = useCallback(() => {
+    setAccessToken(null);
+    setAuthError('Your Google Drive session expired. Sign in again to continue.');
+  }, []);
+
+  // Initialize Firebase auth listener
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      (authedUser, token) => {
+        setUser(authedUser);
+        setAccessToken(token);
+        setAuthError(null);
+      },
+      (existingUser) => {
+        setUser(existingUser);
+        setAccessToken(null);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  const loadDriveView = useCallback(
+    async (
+      token: string,
+      mode: 'auto' | 'browse',
+      opts?: {
+        search?: string;
+        folderId?: string;
+        filter?: 'all' | 'folders' | 'archives' | 'code' | 'docs';
+      }
+    ) => {
+      setDriveLoading(true);
+      setDriveError(null);
+      try {
+        if (mode === 'auto') {
+          const located = await locateAutomatonAndAutoMindFiles(token);
+          setDriveFiles(located);
+        } else {
+          const { files } = await listDriveFiles(token, {
+            searchText: opts?.search,
+            folderId: opts?.folderId,
+            mimeFilter: opts?.filter,
+          });
+          setDriveFiles(files);
+        }
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          handleAuthExpiry();
+        } else {
+          setDriveError(err instanceof Error ? err.message : 'Unable to load Google Drive files.');
+        }
+      } finally {
+        setDriveLoading(false);
+      }
+    },
+    [handleAuthExpiry]
+  );
+
+  const loadSavedDriveArtifacts = useCallback(
+    async (token: string) => {
+      setArtifactsLoading(true);
+      setArtifactsError(null);
+      try {
+        const items = await listSavedArtifacts(token);
+        setSavedArtifacts(items);
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          handleAuthExpiry();
+        } else {
+          setArtifactsError(
+            err instanceof Error ? err.message : 'Could not fetch saved Drive artifacts.'
+          );
+        }
+      } finally {
+        setArtifactsLoading(false);
+      }
+    },
+    [handleAuthExpiry]
+  );
+
+  // Trigger Drive load when auth or browse parameters change
+  useEffect(() => {
+    if (!accessToken) return;
+    const currentFolderId = folderPath.length > 0 ? folderPath[folderPath.length - 1].id : undefined;
+    loadDriveView(accessToken, locatorMode, {
+      search: searchText,
+      folderId: currentFolderId,
+      filter: mimeFilter,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accessToken, locatorMode, folderPath, mimeFilter]);
+
+  useEffect(() => {
+    if (!accessToken || section !== 'artifacts') return;
+    loadSavedDriveArtifacts(accessToken);
+  }, [accessToken, section, loadSavedDriveArtifacts]);
+
+  const handleSignIn = async () => {
+    setIsLoggingIn(true);
+    setAuthError(null);
+    try {
+      const result = await googleSignIn();
+      setUser(result.user);
+      setAccessToken(result.accessToken);
+      showNotice('Connected to Google Drive. Scanning for Automaton Mesh and AutoMind files.');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.'
+      );
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await logout();
+    setUser(null);
+    setAccessToken(null);
+    setDriveFiles([]);
+    setSavedArtifacts([]);
+    setFolderPath([]);
+    showNotice('Signed out of Google Drive.');
+  };
+
+  const importedIds = useMemo(() => new Set(pieces.map((p) => p.id)), [pieces]);
+
+  const assembledApp = useMemo(
+    () => assembleCoherentAutoMindApp(appName, pieces, customEdges),
+    [appName, pieces, customEdges]
+  );
+
+  const handleImportDriveFiles = async (items: DriveFileItem[]) => {
+    const token = accessToken ?? getAccessToken();
+    if (!token) {
+      handleAuthExpiry();
+      return;
+    }
+
+    const toFetch = items.filter(
+      (item) => !importedIds.has(item.id) && !importedArchiveIds.has(item.id)
+    );
+    if (toFetch.length === 0) {
+      setSection('assembler');
+      return;
+    }
+
+    setIsImporting(true);
+    setImportProgress(
+      `Fetching ${toFetch.length} item${toFetch.length === 1 ? '' : 's'} from Google Drive...`
+    );
+
+    const newlyLoaded: MeshPiece[] = [];
+    const extractedArchives: string[] = [];
+    let totalSkipped = 0;
+
+    try {
+      for (let i = 0; i < toFetch.length; i++) {
+        const file = toFetch[i];
+        const isZip = isZipFileItem(file);
+        setImportProgress(
+          isZip
+            ? `Downloading and extracting ${file.name} (${i + 1} of ${toFetch.length})...`
+            : `Reading ${file.name} (${i + 1} of ${toFetch.length})...`
+        );
+        try {
+          if (isZip) {
+            const buffer = await fetchDriveFileArrayBuffer(token, file.id);
+            const result = await extractPiecesFromZipBuffer(
+              buffer,
+              file.name,
+              'drive',
+              file.id,
+              pieces.length + newlyLoaded.length
+            );
+            newlyLoaded.push(...result.pieces);
+            totalSkipped += result.skippedCount;
+            extractedArchives.push(file.id);
+          } else {
+            const content = await fetchDriveFileContent(token, file);
+            newlyLoaded.push(createMeshPiece(file, content, pieces.length + newlyLoaded.length));
+          }
+        } catch (err) {
+          if (err instanceof DriveAuthError) {
+            handleAuthExpiry();
+            break;
+          }
+          const msg = err instanceof Error ? err.message : 'Read error';
+          newlyLoaded.push(
+            createMeshPiece(
+              file,
+              `// Failed to fetch or extract ${file.name}: ${msg}`,
+              pieces.length + newlyLoaded.length,
+              msg
+            )
+          );
+        }
+      }
+
+      if (extractedArchives.length > 0) {
+        setImportedArchiveIds((prev) => {
+          const next = new Set(prev);
+          for (const id of extractedArchives) next.add(id);
+          return next;
+        });
+      }
+
+      if (newlyLoaded.length > 0) {
+        setPieces((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const uniqueNew = newlyLoaded.filter((p) => !existingIds.has(p.id));
+          return layoutPiecesOnCanvas([...prev, ...uniqueNew]);
+        });
+        const skipNote =
+          totalSkipped > 0
+            ? ` (${totalSkipped} binary or system file${totalSkipped === 1 ? '' : 's'} skipped)`
+            : '';
+        showNotice(
+          `Imported ${newlyLoaded.length} piece${newlyLoaded.length === 1 ? '' : 's'} into the Mesh Assembler${skipNote}.`
+        );
+      } else if (extractedArchives.length > 0) {
+        showNotice('The ZIP archive contained no readable text or code files.');
+      }
+    } finally {
+      setIsImporting(false);
+      setImportProgress(null);
+    }
+  };
+
+  const handleImportFolderContents = async (folder: DriveFileItem) => {
+    const token = accessToken ?? getAccessToken();
+    if (!token) {
+      handleAuthExpiry();
+      return;
+    }
+
+    setIsImporting(true);
+    setImportProgress(`Listing files inside "${folder.name}"...`);
+    try {
+      const { files } = await listDriveFiles(token, { folderId: folder.id });
+      const readableFiles = files.filter(
+        (f) => f.mimeType !== 'application/vnd.google-apps.folder'
+      );
+      if (readableFiles.length === 0) {
+        showNotice(`No files found directly inside "${folder.name}". Open it to check subfolders.`);
+        setIsImporting(false);
+        setImportProgress(null);
+        return;
+      }
+      await handleImportDriveFiles(readableFiles);
+    } catch (err) {
+      setIsImporting(false);
+      setImportProgress(null);
+      if (err instanceof DriveAuthError) {
+        handleAuthExpiry();
+      } else {
+        setDriveError(err instanceof Error ? err.message : 'Unable to import folder.');
+      }
+    }
+  };
+
+  const handleUploadLocalFiles = async (fileList: FileList) => {
+    const loaded: MeshPiece[] = [];
+    let totalSkipped = 0;
+    const arr = Array.from(fileList);
+
+    setIsImporting(true);
+    try {
+      for (let i = 0; i < arr.length; i++) {
+        const file = arr[i];
+        if (isZipFileItem({ name: file.name, mimeType: file.type })) {
+          setImportProgress(`Extracting ${file.name}...`);
+          try {
+            const buffer = await file.arrayBuffer();
+            const result = await extractPiecesFromZipBuffer(
+              buffer,
+              file.name,
+              'local',
+              `${Date.now()}_${i}`,
+              pieces.length + loaded.length
+            );
+            loaded.push(...result.pieces);
+            totalSkipped += result.skippedCount;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Invalid ZIP archive';
+            setAuthError(`Could not extract ${file.name}: ${msg}`);
+          }
+        } else {
+          setImportProgress(`Reading ${file.name}...`);
+          const text = await file.text();
+          const item: DriveFileItem = {
+            id: `local_${Date.now()}_${i}_${file.name}`,
+            name: file.name,
+            mimeType: file.type || 'text/plain',
+            size: file.size,
+            modifiedTime: new Date(file.lastModified).toISOString(),
+            source: 'local',
+            matchReason: 'Local upload',
+          };
+          loaded.push(createMeshPiece(item, text, pieces.length + loaded.length));
+        }
+      }
+
+      if (loaded.length > 0) {
+        setPieces((prev) => layoutPiecesOnCanvas([...prev, ...loaded]));
+        setSection('assembler');
+        const skipNote =
+          totalSkipped > 0
+            ? ` (${totalSkipped} binary or system file${totalSkipped === 1 ? '' : 's'} skipped)`
+            : '';
+        showNotice(
+          `Loaded ${loaded.length} piece${loaded.length === 1 ? '' : 's'} into the Mesh Assembler${skipNote}.`
+        );
+      } else if (arr.some((f) => isZipFileItem({ name: f.name, mimeType: f.type }))) {
+        showNotice('No readable text, code, or JSON pieces were found inside the ZIP archive.');
+      }
+    } finally {
+      setIsImporting(false);
+      setImportProgress(null);
+    }
+  };
+
+  const handleLoadReferenceTemplate = () => {
+    const templates = buildReferenceTemplatePieces();
+    const newPieces = templates.map((tpl, idx) =>
+      createMeshPiece(
+        {
+          id: `template_${idx}_${tpl.name}`,
+          name: tpl.name,
+          mimeType: tpl.mimeType,
+          size: new TextEncoder().encode(tpl.content).length,
+          modifiedTime: new Date().toISOString(),
+          source: 'local',
+          matchReason: 'Reference template',
+        },
+        tpl.content,
+        idx
+      )
+    );
+    setPieces(layoutPiecesOnCanvas(newPieces));
+    setCustomEdges([]);
+    setSection('assembler');
+    showNotice('Loaded Reference Automaton Mesh + AutoMind template.');
+  };
+
+  const handleInjectWeightTensor = () => {
+    const weightJson = JSON.stringify(
+      {
+        name: 'automind-routing-weights',
+        precision: 'fp32',
+        routerMatrix: [
+          0.7421, -0.3189, 0.5512, 0.1284, -0.8842, 0.4193, 0.2764, -0.6129,
+          -0.1945, 0.8312, -0.4671, 0.6924, 0.3518, -0.7281, 0.9045, -0.1422,
+          0.5823, 0.2194, -0.8123, 0.4481, -0.3092, 0.7745, -0.5218, 0.1639,
+        ],
+        biasVector: [0.0812, -0.1455, 0.2391, -0.0418, 0.3124, -0.1982, 0.1277, -0.2641],
+      },
+      null,
+      2
+    );
+    const piece = createMeshPiece(
+      {
+        id: `weights_${Date.now()}`,
+        name: 'automind-weights.json',
+        mimeType: 'application/json',
+        size: new TextEncoder().encode(weightJson).length,
+        source: 'local',
+      },
+      weightJson,
+      pieces.length
+    );
+    piece.layer = 'config-weights';
+    setPieces((prev) => layoutPiecesOnCanvas([...prev, piece]));
+    showNotice('Added sample FP32 routing weight matrix for quantization benchmarking.');
+  };
+
+  // Assembler mutation handlers
+  const handleTogglePiece = (id: string) => {
+    setPieces((prev) => prev.map((p) => (p.id === id ? { ...p, included: !p.included } : p)));
+  };
+
+  const handleChangePieceLayer = (id: string, layer: MeshLayer) => {
+    setPieces((prev) => layoutPiecesOnCanvas(prev.map((p) => (p.id === id ? { ...p, layer } : p))));
+  };
+
+  const handleUpdatePieceContent = (id: string, content: string) => {
+    setPieces((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        const { arrays, floats } = countNumericArrays(content);
+        return {
+          ...p,
+          content,
+          extractedSymbols: extractSymbols(p.name, content),
+          numericArraysCount: arrays,
+          floatCount: floats,
+          byteSize: new TextEncoder().encode(content).length,
+        };
+      })
+    );
+  };
+
+  const handleRemovePiece = (id: string) => {
+    setPieces((prev) => layoutPiecesOnCanvas(prev.filter((p) => p.id !== id)));
+    setCustomEdges((prev) => prev.filter((e) => e.fromId !== id && e.toId !== id));
+  };
+
+  const handleAddCustomPiece = (name: string, layer: MeshLayer) => {
+    const starter = name.endsWith('.json')
+      ? JSON.stringify({ module: name, layer, enabled: true }, null, 2)
+      : `// ${name}\nexport function initModule(context) {\n  return { ready: true, context };\n}\n`;
+    const piece = createMeshPiece(
+      {
+        id: `custom_${Date.now()}`,
+        name,
+        mimeType: name.endsWith('.json') ? 'application/json' : 'text/javascript',
+        size: new TextEncoder().encode(starter).length,
+        source: 'local',
+      },
+      starter,
+      pieces.length
+    );
+    piece.layer = layer;
+    setPieces((prev) => layoutPiecesOnCanvas([...prev, piece]));
+  };
+
+  const handleAddCustomEdge = (fromId: string, toId: string) => {
+    setCustomEdges((prev) => {
+      if (prev.some((e) => e.fromId === fromId && e.toId === toId)) return prev;
+      return [
+        ...prev,
+        {
+          id: `custom_edge_${Date.now()}`,
+          fromId,
+          toId,
+          label: 'custom link',
+          inferred: false,
+        },
+      ];
+    });
+    showNotice('Added custom Automaton Mesh link.');
+  };
+
+  // Prepare explicit Google Drive upload confirmation modal
+  const requestSaveAssembledToDrive = (artifactType: 'assembled-html' | 'assembled-manifest') => {
+    const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'automind-app';
+    if (artifactType === 'assembled-html') {
+      const content = assembledApp.standaloneHtml;
+      setPendingWrite({
+        title: 'Save Assembled AutoMind App to Google Drive?',
+        description: `Save the assembled standalone AutoMind application (${assembledApp.pieces.length} pieces) as a new HTML file in your Google Drive.`,
+        fileName: `${slug}-assembled.html`,
+        mimeType: 'text/html',
+        content,
+        byteSize: new TextEncoder().encode(content).length,
+        artifactType,
+      });
+    } else {
+      const content = assembledApp.manifestJson;
+      setPendingWrite({
+        title: 'Save AutoMind Manifest to Google Drive?',
+        description:
+          'Save the unified Automaton Mesh & AutoMind architecture manifest as a JSON file in your Google Drive.',
+        fileName: `${slug}.manifest.json`,
+        mimeType: 'application/json',
+        content,
+        byteSize: new TextEncoder().encode(content).length,
+        artifactType,
+      });
+    }
+  };
+
+  const requestSaveQuantizedToDrive = (
+    artifactType: 'quantized-package' | 'quantized-html',
+    content: string,
+    fileName: string
+  ) => {
+    setPendingWrite({
+      title: 'Save Quantized App Package to Google Drive?',
+      description: `Save the quantized ${quantOptions.bitWidth.toUpperCase()} AutoMind artifact to your Google Drive.`,
+      fileName,
+      mimeType: artifactType === 'quantized-html' ? 'text/html' : 'application/json',
+      content,
+      byteSize: new TextEncoder().encode(content).length,
+      artifactType,
+    });
+  };
+
+  const confirmDriveWrite = async () => {
+    if (!pendingWrite) return;
+    const token = accessToken ?? getAccessToken();
+    if (!token) {
+      setPendingWrite(null);
+      handleAuthExpiry();
+      return;
+    }
+
+    setIsWritingDrive(true);
+    try {
+      const saved = await uploadArtifactToDrive(token, {
+        fileName: pendingWrite.fileName,
+        mimeType: pendingWrite.mimeType,
+        content: pendingWrite.content,
+        description: pendingWrite.description,
+        artifactType: pendingWrite.artifactType,
+      });
+      setSavedArtifacts((prev) => [saved, ...prev]);
+      setPendingWrite(null);
+      showNotice(`Saved "${saved.name}" to your Google Drive.`);
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        setPendingWrite(null);
+        handleAuthExpiry();
+      } else {
+        setAuthError(err instanceof Error ? err.message : 'Failed to save file to Google Drive.');
+        setPendingWrite(null);
+      }
+    } finally {
+      setIsWritingDrive(false);
+    }
+  };
+
+  const navItems: Array<{
+    id: ActiveSection;
+    label: string;
+    shortLabel: string;
+    icon: typeof HardDrive;
+    count?: number;
+  }> = [
+    { id: 'locator', label: 'Drive Locator', shortLabel: 'Drive', icon: HardDrive },
+    {
+      id: 'assembler',
+      label: 'Mesh Assembler',
+      shortLabel: 'Mesh',
+      icon: Layers,
+      count: pieces.length || undefined,
+    },
+    { id: 'quantizer', label: 'App Quantizer', shortLabel: 'Quantize', icon: Cpu },
+    { id: 'artifacts', label: 'Saved & Guide', shortLabel: 'Saved', icon: BookOpen },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:w-[248px] lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white lg:shrink-0">
+        <div className="flex h-16 items-center border-b border-slate-200 px-5">
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap">
+            AutoMind Studio
+          </span>
+        </div>
+
+        <nav className="flex-1 space-y-1 px-3 py-4" aria-label="Workspace navigation">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSection(item.id)}
+                className={`flex w-full items-center justify-between rounded-md px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-blue-50 text-blue-800'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className={`h-4 w-4 ${active ? 'text-blue-700' : 'text-slate-400'}`} />
+                  {item.label}
+                </span>
+                {item.count !== undefined && (
+                  <span className="font-mono text-xs tabular-nums text-slate-500">
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-slate-200 p-4 text-xs text-slate-500 space-y-2">
+          {isAuthenticated && user ? (
+            <div className="space-y-2">
+              <div className="truncate font-medium text-slate-800">
+                {user.displayName || user.email}
+              </div>
+              <div className="truncate text-slate-500">{user.email}</div>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign out
+              </button>
+            </div>
+          ) : (
+            <p className="leading-relaxed">
+              Google Drive access uses read-only search to locate pieces and asks confirmation
+              before saving outputs.
+            </p>
+          )}
+        </div>
+      </aside>
+
+      {/* Mobile Navigation Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-40 flex lg:hidden">
+          <div
+            className="fixed inset-0 bg-slate-900/40"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-50 flex w-64 flex-col bg-white border-r border-slate-200">
+            <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4">
+              <span className="font-display text-base font-bold text-slate-900">
+                AutoMind Studio
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                aria-label="Close navigation"
+                className="rounded p-1.5 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <nav className="flex-1 space-y-1 p-3">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setSection(item.id);
+                      setMobileNavOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-md px-3 py-2.5 text-sm font-medium ${
+                      active ? 'bg-blue-50 text-blue-800' : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className="h-4 w-4" />
+                      {item.label}
+                    </span>
+                    {item.count !== undefined && (
+                      <span className="font-mono text-xs tabular-nums">{item.count}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Bar (Contextual Breadcrumb + Single Primary Action) */}
+        <header className="flex h-14 lg:h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 sm:px-6 lg:px-8 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation menu"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 lg:hidden -ml-2"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              <span className="font-medium text-slate-500 whitespace-nowrap hidden sm:inline">
+                AutoMind Studio
+              </span>
+              <span aria-hidden="true" className="text-slate-300 hidden sm:inline">
+                /
+              </span>
+              <span className="font-semibold text-slate-900 truncate">
+                {SECTION_LABELS[section]}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {!isAuthenticated ? (
+              <GoogleSignInButton
+                onClick={handleSignIn}
+                disabled={isLoggingIn}
+                label={isLoggingIn ? 'Signing in...' : 'Sign in'}
+              />
+            ) : (
+              <div className="flex items-center gap-3">
+                <span className="hidden md:inline text-xs text-slate-500 whitespace-nowrap">
+                  Drive connected · {user?.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="min-h-[40px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 lg:hidden"
+                >
+                  Sign out
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
+
+        {/* Global Error or Success Toast Strip */}
+        {authError && (
+          <div className="flex items-center justify-between gap-4 border-b border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 sm:px-6">
+            <span>{authError}</span>
+            <button
+              type="button"
+              onClick={() => setAuthError(null)}
+              className="min-h-[36px] text-xs font-semibold text-red-800 underline whitespace-nowrap"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {statusNotice && (
+          <div className="flex items-center justify-between gap-4 border-b border-teal-200 bg-teal-50 px-4 py-2.5 text-xs font-medium text-teal-800 sm:px-6">
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-teal-700 shrink-0" />
+              {statusNotice}
+            </span>
+            <button
+              type="button"
+              onClick={() => setStatusNotice(null)}
+              className="min-h-[36px] text-teal-900 underline whitespace-nowrap"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Active Workspace Viewport (extra bottom padding on mobile for bottom tab bar) */}
+        <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 pt-5 pb-20 sm:px-6 lg:px-8 lg:py-6">
+          {section === 'locator' && (
+            <DriveLocatorView
+              isAuthenticated={isAuthenticated}
+              isLoggingIn={isLoggingIn}
+              onSignIn={handleSignIn}
+              locatorMode={locatorMode}
+              onModeChange={(mode) => {
+                setLocatorMode(mode);
+                if (mode === 'auto') setFolderPath([]);
+              }}
+              files={driveFiles}
+              loading={driveLoading}
+              error={driveError}
+              searchText={searchText}
+              onSearchTextChange={setSearchText}
+              onExecuteSearch={() => {
+                if (!accessToken) return;
+                const currentFolderId =
+                  folderPath.length > 0 ? folderPath[folderPath.length - 1].id : undefined;
+                loadDriveView(accessToken, 'browse', {
+                  search: searchText,
+                  folderId: currentFolderId,
+                  filter: mimeFilter,
+                });
+              }}
+              mimeFilter={mimeFilter}
+              onMimeFilterChange={setMimeFilter}
+              folderPath={folderPath}
+              onOpenFolder={(folder) => {
+                setLocatorMode('browse');
+                setSearchText('');
+                setFolderPath((prev) => [...prev, folder]);
+              }}
+              onNavigateBreadcrumb={(idx) => {
+                if (idx < 0) setFolderPath([]);
+                else setFolderPath((prev) => prev.slice(0, idx + 1));
+              }}
+              onRefresh={() => {
+                if (!accessToken) return;
+                const currentFolderId =
+                  folderPath.length > 0 ? folderPath[folderPath.length - 1].id : undefined;
+                loadDriveView(accessToken, locatorMode, {
+                  search: searchText,
+                  folderId: currentFolderId,
+                  filter: mimeFilter,
+                });
+              }}
+              importedIds={importedIds}
+              importedArchiveIds={importedArchiveIds}
+              isImporting={isImporting}
+              importProgress={importProgress}
+              onImportFiles={handleImportDriveFiles}
+              onImportFolderContents={handleImportFolderContents}
+              onUploadLocalFiles={handleUploadLocalFiles}
+              onLoadReferenceTemplate={handleLoadReferenceTemplate}
+              onGoToAssembler={() => setSection('assembler')}
+              assembledCount={pieces.length}
+            />
+          )}
+
+          {section === 'assembler' && (
+            <MeshAssemblerView
+              appName={appName}
+              onAppNameChange={setAppName}
+              pieces={pieces}
+              assembled={assembledApp}
+              isAuthenticated={isAuthenticated}
+              onTogglePiece={handleTogglePiece}
+              onChangePieceLayer={handleChangePieceLayer}
+              onUpdatePieceContent={handleUpdatePieceContent}
+              onRemovePiece={handleRemovePiece}
+              onAddCustomPiece={handleAddCustomPiece}
+              onAddCustomEdge={handleAddCustomEdge}
+              onAutoLayout={() => setPieces((prev) => layoutPiecesOnCanvas(prev))}
+              onRequestSaveToDrive={requestSaveAssembledToDrive}
+              onUploadLocalFiles={handleUploadLocalFiles}
+              onGoToLocator={() => setSection('locator')}
+              onGoToQuantizer={() => setSection('quantizer')}
+              onLoadReferenceTemplate={handleLoadReferenceTemplate}
+            />
+          )}
+
+          {section === 'quantizer' && (
+            <AppQuantizerView
+              assembled={assembledApp}
+              options={quantOptions}
+              onOptionsChange={setQuantOptions}
+              isAuthenticated={isAuthenticated}
+              onRequestSaveToDrive={requestSaveQuantizedToDrive}
+              onInjectWeightTensor={handleInjectWeightTensor}
+              onGoToLocator={() => setSection('locator')}
+              onLoadReferenceTemplate={handleLoadReferenceTemplate}
+            />
+          )}
+
+          {section === 'artifacts' && (
+            <SavedArtifactsView
+              isAuthenticated={isAuthenticated}
+              isLoggingIn={isLoggingIn}
+              onSignIn={handleSignIn}
+              artifacts={savedArtifacts}
+              loading={artifactsLoading}
+              error={artifactsError}
+              onRefresh={() => {
+                if (accessToken) loadSavedDriveArtifacts(accessToken);
+              }}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Mobile Fixed Bottom Navigation Bar (56px height, thumb-zone accessible) */}
+      <nav
+        aria-label="Mobile navigation"
+        className="fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-4 border-t border-slate-200 bg-white/95 backdrop-blur-md lg:hidden"
+      >
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = section === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setSection(item.id)}
+              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                active ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <span className="relative inline-flex items-center justify-center">
+                <Icon className="h-5 w-5" />
+                {item.count !== undefined && (
+                  <span className="ml-1 font-mono text-[10px] tabular-nums">{item.count}</span>
+                )}
+              </span>
+              <span className="leading-none">{item.shortLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Mandatory User Confirmation Dialog before writing any file to Google Drive */}
+      <DriveConfirmModal
+        pending={pendingWrite}
+        isSubmitting={isWritingDrive}
+        onConfirm={confirmDriveWrite}
+        onCancel={() => setPendingWrite(null)}
+      />
+    </div>
+  );
+}
