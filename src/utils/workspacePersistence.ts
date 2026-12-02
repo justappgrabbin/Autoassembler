@@ -1,9 +1,10 @@
-import type { PersistedWorkspaceSnapshot } from '../types/automind';
+import type { PersistedWorkspaceSnapshot, SavedGalleryApp } from '../types/automind';
 
 const DB_NAME = 'automind_studio_workspace_v1';
 const STORE_NAME = 'snapshots';
+const GALLERY_STORE_NAME = 'gallery';
 const ACTIVE_KEY = 'active_workspace';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 function openWorkspaceDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -19,6 +20,9 @@ function openWorkspaceDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME);
       }
+      if (!db.objectStoreNames.contains(GALLERY_STORE_NAME)) {
+        db.createObjectStore(GALLERY_STORE_NAME, { keyPath: 'id' });
+      }
     };
 
     request.onsuccess = () => resolve(request.result);
@@ -28,8 +32,7 @@ function openWorkspaceDb(): Promise<IDBDatabase> {
 }
 
 /**
- * Persists the full workspace snapshot (imported ZIP/Drive pieces, layout customizations,
- * navigation links, and settings) in IndexedDB so large projects survive refreshes and return visits.
+ * Persists the active workspace snapshot in IndexedDB so large projects survive refreshes.
  * Note: OAuth access tokens are NEVER stored here.
  */
 export async function saveWorkspaceSnapshot(
@@ -99,4 +102,97 @@ export async function clearWorkspaceSnapshot(): Promise<void> {
   } catch {
     // Ignore storage cleanup errors
   }
+}
+
+/**
+ * Saves or updates a named app entry in the persistent local App Gallery.
+ */
+export async function saveGalleryApp(entry: SavedGalleryApp): Promise<void> {
+  const db = await openWorkspaceDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(GALLERY_STORE_NAME, 'readwrite');
+    const store = tx.objectStore(GALLERY_STORE_NAME);
+    store.put(entry);
+
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('Failed to save app to gallery.'));
+    };
+  });
+}
+
+/**
+ * Loads all saved apps in the local Gallery, sorted newest-updated first.
+ */
+export async function listGalleryApps(): Promise<SavedGalleryApp[]> {
+  try {
+    const db = await openWorkspaceDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(GALLERY_STORE_NAME, 'readonly');
+      const store = tx.objectStore(GALLERY_STORE_NAME);
+      const req = store.getAll();
+
+      req.onsuccess = () => {
+        db.close();
+        const items = (req.result as SavedGalleryApp[]) ?? [];
+        items.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        resolve(items);
+      };
+      req.onerror = () => {
+        db.close();
+        reject(req.error ?? new Error('Failed to load gallery apps.'));
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Removes a single saved app from the Gallery.
+ */
+export async function deleteGalleryApp(id: string): Promise<void> {
+  const db = await openWorkspaceDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(GALLERY_STORE_NAME, 'readwrite');
+    const store = tx.objectStore(GALLERY_STORE_NAME);
+    store.delete(id);
+
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('Failed to delete app from gallery.'));
+    };
+  });
+}
+
+/**
+ * Removes multiple saved apps from the Gallery in one transaction.
+ */
+export async function deleteGalleryAppsBatch(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const db = await openWorkspaceDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(GALLERY_STORE_NAME, 'readwrite');
+    const store = tx.objectStore(GALLERY_STORE_NAME);
+    for (const id of ids) {
+      store.delete(id);
+    }
+
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('Failed to delete selected apps from gallery.'));
+    };
+  });
 }

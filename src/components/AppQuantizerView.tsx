@@ -74,18 +74,18 @@ export function AppQuantizerView({
             Import your Automaton Mesh and AutoMind files from Google Drive or load the Reference
             Template to measure FP16, INT8, and INT4 quantization error and byte savings live.
           </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+          <div className="mt-6 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-3">
             <button
               type="button"
               onClick={onGoToLocator}
-              className="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+              className="min-h-[44px] rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
             >
               Open Drive Locator
             </button>
             <button
               type="button"
               onClick={onLoadReferenceTemplate}
-              className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="min-h-[44px] rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               Load Reference Template
             </button>
@@ -111,7 +111,7 @@ export function AppQuantizerView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() =>
@@ -121,7 +121,7 @@ export function AppQuantizerView({
                 'application/json'
               )
             }
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
             Export .amq.json
@@ -135,7 +135,7 @@ export function AppQuantizerView({
                 'text/html'
               )
             }
-            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
             Export Quantized HTML
@@ -150,7 +150,7 @@ export function AppQuantizerView({
                   `${slug}.${options.bitWidth}.amq.json`
                 )
               }
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <HardDriveUpload className="h-3.5 w-3.5 text-blue-700" />
               Save to Drive
@@ -227,7 +227,7 @@ export function AppQuantizerView({
                   key={bw}
                   type="button"
                   onClick={() => onOptionsChange({ ...options, bitWidth: bw })}
-                  className={`rounded py-1.5 text-xs font-semibold uppercase transition-colors whitespace-nowrap ${
+                  className={`min-h-[44px] md:min-h-0 rounded py-2 md:py-1.5 text-xs font-semibold uppercase transition-colors whitespace-nowrap ${
                     options.bitWidth === bw
                       ? 'bg-white text-blue-700 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -255,7 +255,7 @@ export function AppQuantizerView({
                 <button
                   type="button"
                   onClick={() => onOptionsChange({ ...options, symmetric: false })}
-                  className={`rounded py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[44px] md:min-h-0 rounded py-2 md:py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                     !options.symmetric
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -266,7 +266,7 @@ export function AppQuantizerView({
                 <button
                   type="button"
                   onClick={() => onOptionsChange({ ...options, symmetric: true })}
-                  className={`rounded py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[44px] md:min-h-0 rounded py-2 md:py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                     options.symmetric
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -302,12 +302,12 @@ export function AppQuantizerView({
                 ],
               ] as const
             ).map(([key, label, hint]) => (
-              <label key={key} className="flex items-start gap-2.5 cursor-pointer">
+              <label key={key} className="flex min-h-[44px] items-start gap-3 py-1 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={options[key]}
                   onChange={(e) => onOptionsChange({ ...options, [key]: e.target.checked })}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  className="mt-0.5 h-5 w-5 md:h-4 md:w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 shrink-0"
                 />
                 <span className="text-xs">
                   <span className="block font-medium text-slate-800">{label}</span>
@@ -441,7 +441,7 @@ export function AppQuantizerView({
                           <button
                             type="button"
                             onClick={() => setExpandedTensorId(isExpanded ? null : t.id)}
-                            className="min-h-[36px] px-2 text-xs font-medium text-blue-700 shrink-0"
+                            className="min-h-[44px] px-2.5 text-xs font-medium text-blue-700 shrink-0"
                           >
                             {isExpanded ? 'Hide' : 'Compare'}
                           </button>

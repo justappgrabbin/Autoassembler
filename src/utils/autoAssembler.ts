@@ -365,53 +365,59 @@ export function buildSuggestedAppHtml(
   <title>${escapeHtml(appName)}</title>
   <style>
     * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; height: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; }
-    .app-shell { display: flex; flex-direction: column; height: 100vh; width: 100%; overflow: hidden; }
+    html, body { margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; }
+    .app-shell { display: flex; flex-direction: column; height: 100%; width: 100%; overflow: hidden; }
     .app-shell.side-menu { flex-direction: row; }
     @media (max-width: 680px) {
       .app-shell.side-menu { flex-direction: column; }
     }
     .top-nav {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 10px 16px; background: #ffffff; border-bottom: 1px solid #e2e8f0; flex-shrink: 0;
-      overflow-x: auto;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 12px; background: #ffffff; border-bottom: 1px solid #e2e8f0; flex-shrink: 0;
+      overflow-x: auto; -webkit-overflow-scrolling: touch;
     }
-    .brand { font-weight: 700; font-size: 15px; letter-spacing: -0.02em; color: #0f172a; white-space: nowrap; }
-    .nav-links { display: flex; align-items: center; gap: 6px; overflow-x: auto; }
+    .brand { font-weight: 700; font-size: 14px; letter-spacing: -0.02em; color: #0f172a; white-space: nowrap; flex-shrink: 0; }
+    .nav-links { display: flex; align-items: center; gap: 4px; overflow-x: auto; -webkit-overflow-scrolling: touch; min-width: 0; }
     .side-nav {
-      width: 220px; background: #ffffff; border-right: 1px solid #e2e8f0; padding: 14px 12px;
-      display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; overflow-y: auto;
+      width: 210px; background: #ffffff; border-right: 1px solid #e2e8f0; padding: 12px 10px;
+      display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; overflow-y: auto;
     }
     @media (max-width: 680px) {
-      .side-nav { width: 100%; border-right: 0; border-bottom: 1px solid #e2e8f0; flex-direction: row; align-items: center; overflow-x: auto; padding: 10px 12px; }
+      .side-nav { width: 100%; border-right: 0; border-bottom: 1px solid #e2e8f0; flex-direction: row; align-items: center; overflow-x: auto; -webkit-overflow-scrolling: touch; padding: 6px 10px; }
+      .side-nav .brand { margin-bottom: 0 !important; margin-right: 6px; }
+      .side-nav .nav-btn { width: auto; }
     }
     .bottom-nav {
       display: flex; align-items: center; justify-content: space-around; gap: 4px;
-      padding: 8px 10px; background: #ffffff; border-top: 1px solid #e2e8f0; flex-shrink: 0;
-      overflow-x: auto;
+      padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px)); background: #ffffff; border-top: 1px solid #e2e8f0; flex-shrink: 0;
+      overflow-x: auto; -webkit-overflow-scrolling: touch;
     }
     .nav-btn {
       border: 1px solid transparent; background: transparent; color: #475569;
-      padding: 7px 12px; border-radius: 6px; font-size: 13px; font-weight: 500;
-      cursor: pointer; white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+      min-height: 38px; padding: 6px 10px; border-radius: 6px; font-size: 12.5px; font-weight: 500;
+      cursor: pointer; white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex-shrink: 0;
     }
     .side-nav .nav-btn { width: 100%; justify-content: flex-start; }
     .nav-btn:hover { background: #f1f5f9; color: #0f172a; }
     .nav-btn.active { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; font-weight: 600; }
     .viewport-wrap { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
     .quick-links-bar {
-      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-      padding: 8px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 12px; flex-shrink: 0;
+      display: flex; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; align-items: center; gap: 6px;
+      padding: 6px 10px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 12px; flex-shrink: 0;
     }
-    .quick-links-label { color: #64748b; font-weight: 500; }
+    .quick-links-label { color: #64748b; font-weight: 500; white-space: nowrap; font-size: 11.5px; }
     .quick-link-btn {
       border: 1px solid #cbd5e1; background: #ffffff; color: #1d4ed8;
-      padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer;
-      text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
+      min-height: 34px; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex-shrink: 0;
     }
     .quick-link-btn:hover { background: #eff6ff; border-color: #93c5fd; }
-    iframe#screen-stage { flex: 1; width: 100%; height: 100%; border: 0; background: #ffffff; }
+    iframe#screen-stage { flex: 1; width: 100%; height: 100%; min-height: 0; border: 0; background: #ffffff; display: block; }
     .empty-state { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; color: #64748b; font-size: 14px; text-align: center; }
+    @media (max-width: 520px) {
+      .top-nav { padding: 6px 10px; gap: 8px; }
+      .nav-btn { min-height: 36px; padding: 5px 9px; font-size: 12px; }
+    }
   </style>
 </head>
 <body>

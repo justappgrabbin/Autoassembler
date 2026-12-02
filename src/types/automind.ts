@@ -190,16 +190,47 @@ export interface SuggestedLayoutConfig {
 export interface PersistedWorkspaceSnapshot {
   version: number;
   savedAt: string;
+  activeGalleryId?: string | null;
   appName: string;
   activeProfileId: string;
   customKeywordsText: string;
-  lastSection: 'locator' | 'assembler' | 'quantizer' | 'artifacts';
+  lastSection: 'locator' | 'assembler' | 'test' | 'quantizer' | 'artifacts';
   pieces: MeshPiece[];
   skippedArchiveEntries: SkippedArchiveEntry[];
   customEdges: MeshEdge[];
   suggestedLayout: SuggestedLayoutConfig | null;
   uniformReport: UniformizationReport | null;
   quantOptions: QuantizationOptions;
+}
+
+export interface SavedGalleryApp {
+  id: string;
+  name: string;
+  notes: string;
+  savedAt: string;
+  updatedAt: string;
+  pieceCount: number;
+  screenCount: number;
+  totalBytes: number;
+  navStyle: LayoutNavStyle;
+  previewHtml: string;
+  snapshot: PersistedWorkspaceSnapshot;
+}
+
+export interface RuntimeTestLog {
+  id: string;
+  timestamp: string;
+  level: 'log' | 'info' | 'warn' | 'error' | 'nav' | 'event';
+  source: string;
+  message: string;
+}
+
+export interface ScreenCheckResult {
+  navId: string;
+  label: string;
+  status: 'untested' | 'running' | 'passed' | 'error';
+  loadMs?: number;
+  errorMessage?: string;
 }
 
 export interface PendingDriveWrite {

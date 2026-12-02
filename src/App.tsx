@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
-  BookOpen,
   CheckCircle2,
   Cpu,
   HardDrive,
   Layers,
+  LayoutGrid,
   LogOut,
   Menu,
+  Play,
   X,
 } from 'lucide-react';
 import {
@@ -28,12 +29,17 @@ import {
 import { extractPiecesFromZipBuffer, isZipFileItem } from './utils/zipExtractor';
 import { applyUniformFunction } from './utils/uniformizer';
 import {
+  buildSuggestedAppHtml,
   generateSuggestedLayout,
   reconcileSuggestedLayout,
 } from './utils/autoAssembler';
 import {
   clearWorkspaceSnapshot,
+  deleteGalleryApp,
+  deleteGalleryAppsBatch,
+  listGalleryApps,
   loadWorkspaceSnapshot,
+  saveGalleryApp,
   saveWorkspaceSnapshot,
 } from './utils/workspacePersistence';
 import type {
@@ -45,6 +51,7 @@ import type {
   PersistedWorkspaceSnapshot,
   PieceRole,
   QuantizationOptions,
+  SavedGalleryApp,
   SkippedArchiveEntry,
   SuggestedLayoutConfig,
   UniformizationReport,
@@ -62,10 +69,12 @@ import { DriveConfirmModal } from './components/DriveConfirmModal';
 import { DriveLocatorView } from './components/DriveLocatorView';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
 import { MeshAssemblerView } from './components/MeshAssemblerView';
+import { ExecutableTestView } from './components/ExecutableTestView';
 import { AppQuantizerView } from './components/AppQuantizerView';
 import { SavedArtifactsView } from './components/SavedArtifactsView';
+import { SaveClearModal } from './components/SaveClearModal';
 
-type ActiveSection = 'locator' | 'assembler' | 'quantizer' | 'artifacts';
+type ActiveSection = 'locator' | 'assembler' | 'test' | 'quantizer' | 'artifacts';
 
 interface FolderCrumb {
   id: string;
@@ -75,8 +84,9 @@ interface FolderCrumb {
 const SECTION_LABELS: Record<ActiveSection, string> = {
   locator: 'Drive Locator',
   assembler: 'Mesh Assembler',
+  test: 'Test Runner',
   quantizer: 'App Quantizer',
-  artifacts: 'Saved & Guide',
+  artifacts: 'Gallery & Saved',
 };
 
 export default function App() {
@@ -117,9 +127,12 @@ export default function App() {
   const [uniformReport, setUniformReport] = useState<UniformizationReport | null>(null);
   const [preUniformSnapshot, setPreUniformSnapshot] = useState<MeshPiece[] | null>(null);
 
-  // Local browser persistence state (IndexedDB)
+  // Local browser persistence & Gallery state (IndexedDB)
   const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [galleryApps, setGalleryApps] = useState<SavedGalleryApp[]>([]);
+  const [activeGalleryId, setActiveGalleryId] = useState<string | null>(null);
+  const [saveClearModalMode, setSaveClearModalMode] = useState<'save' | 'clear' | null>(null);
   const [restoringDriveFileId, setRestoringDriveFileId] = useState<string | null>(null);
 
   const activeProfile = useMemo(
@@ -304,16 +317,18 @@ export default function App() {
     [customSuggestedLayout, pieces, assembledApp.edges]
   );
 
-  // Restore saved workspace from IndexedDB on initial mount
+  // Restore saved workspace & Gallery apps from IndexedDB on initial mount
   useEffect(() => {
     let active = true;
-    loadWorkspaceSnapshot()
-      .then((snapshot) => {
+    Promise.all([loadWorkspaceSnapshot(), listGalleryApps()])
+      .then(([snapshot, savedGallery]) => {
         if (!active) return;
+        setGalleryApps(savedGallery);
         if (snapshot) {
           setAppName(snapshot.appName || 'AutoMind');
           if (snapshot.activeProfileId) setActiveProfileId(snapshot.activeProfileId);
           if (snapshot.customKeywordsText) setCustomKeywordsText(snapshot.customKeywordsText);
+          if (snapshot.activeGalleryId) setActiveGalleryId(snapshot.activeGalleryId);
           setPieces(snapshot.pieces);
           setSkippedArchiveEntries(snapshot.skippedArchiveEntries ?? []);
           setCustomEdges(snapshot.customEdges ?? []);
@@ -348,6 +363,7 @@ export default function App() {
       const snapshot: PersistedWorkspaceSnapshot = {
         version: 1,
         savedAt,
+        activeGalleryId,
         appName,
         activeProfileId,
         customKeywordsText,
@@ -369,6 +385,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [
     workspaceHydrated,
+    activeGalleryId,
     appName,
     activeProfileId,
     customKeywordsText,
@@ -728,6 +745,16 @@ export default function App() {
     setCustomEdges((prev) => prev.filter((e) => e.fromId !== id && e.toId !== id));
   };
 
+  const handleRemovePiecesBatch = (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    setPieces((prev) => layoutPiecesOnCanvas(prev.filter((p) => !idSet.has(p.id))));
+    setCustomEdges((prev) => prev.filter((e) => !idSet.has(e.fromId) && !idSet.has(e.toId)));
+    showNotice(
+      `Removed ${ids.length} ${ids.length === 1 ? 'piece' : 'pieces'} from the workspace.`
+    );
+  };
+
   const handleAddCustomPiece = (name: string, layer: MeshLayer) => {
     const starter = name.endsWith('.json')
       ? JSON.stringify({ module: name, layer, enabled: true }, null, 2)
@@ -837,7 +864,68 @@ export default function ${componentName}() {
     showNotice(`Created "${cleanTitle}" and linked it into front navigation.`);
   };
 
+  const activeGalleryApp = useMemo(
+    () => galleryApps.find((g) => g.id === activeGalleryId) ?? null,
+    [galleryApps, activeGalleryId]
+  );
+
+  const buildCurrentSnapshot = (overrideName?: string, galleryIdOverride?: string | null): PersistedWorkspaceSnapshot => ({
+    version: 1,
+    savedAt: new Date().toISOString(),
+    activeGalleryId: galleryIdOverride ?? activeGalleryId,
+    appName: overrideName || appName,
+    activeProfileId,
+    customKeywordsText,
+    lastSection: section,
+    pieces,
+    skippedArchiveEntries,
+    customEdges,
+    suggestedLayout,
+    uniformReport,
+    quantOptions,
+  });
+
+  const handleSaveToGallery = async (params: {
+    name: string;
+    notes: string;
+    asNewCopy: boolean;
+  }) => {
+    const now = new Date().toISOString();
+    const targetId =
+      !params.asNewCopy && activeGalleryId
+        ? activeGalleryId
+        : `gallery_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const existing = galleryApps.find((g) => g.id === targetId);
+    const cleanName = params.name.trim() || appName || 'Untitled App';
+    const screenCount = pieces.filter((p) => p.role === 'screen').length;
+    const previewHtml =
+      suggestedLayout.navItems.some((n) => n.pieceId)
+        ? buildSuggestedAppHtml(cleanName, suggestedLayout, pieces)
+        : assembledApp.standaloneHtml;
+
+    const entry: SavedGalleryApp = {
+      id: targetId,
+      name: cleanName,
+      notes: params.notes || existing?.notes || '',
+      savedAt: existing?.savedAt ?? now,
+      updatedAt: now,
+      pieceCount: pieces.length,
+      screenCount,
+      totalBytes: assembledApp.totalBytes,
+      navStyle: suggestedLayout.navStyle,
+      previewHtml,
+      snapshot: buildCurrentSnapshot(cleanName, targetId),
+    };
+
+    await saveGalleryApp(entry);
+    setAppName(cleanName);
+    setActiveGalleryId(targetId);
+    setGalleryApps((prev) => [entry, ...prev.filter((item) => item.id !== targetId)]);
+    showNotice(`Saved "${cleanName}" to your App Gallery.`);
+  };
+
   const handleClearWorkspace = async () => {
+    setAppName('AutoMind');
     setPieces([]);
     setSkippedArchiveEntries([]);
     setCustomEdges([]);
@@ -845,9 +933,137 @@ export default function ${componentName}() {
     setUniformReport(null);
     setPreUniformSnapshot(null);
     setImportedArchiveIds(new Set());
+    setActiveGalleryId(null);
     setLastSavedAt(null);
     await clearWorkspaceSnapshot();
-    showNotice('Cleared saved workspace.');
+    showNotice('Cleared active workspace. Your Gallery apps remain saved.');
+  };
+
+  const handleSaveAndClear = async (params: { name: string; notes: string }) => {
+    await handleSaveToGallery({
+      name: params.name,
+      notes: params.notes,
+      asNewCopy: !activeGalleryId,
+    });
+    await handleClearWorkspace();
+  };
+
+  const handleLoadGalleryApp = (app: SavedGalleryApp, goToSection: 'assembler' | 'test') => {
+    const snap = app.snapshot;
+    setAppName(app.name || snap.appName || 'AutoMind');
+    if (snap.activeProfileId) setActiveProfileId(snap.activeProfileId);
+    if (snap.customKeywordsText) setCustomKeywordsText(snap.customKeywordsText);
+    setPieces(snap.pieces ?? []);
+    setSkippedArchiveEntries(snap.skippedArchiveEntries ?? []);
+    setCustomEdges(snap.customEdges ?? []);
+    setCustomSuggestedLayout(snap.suggestedLayout ?? null);
+    setUniformReport(snap.uniformReport ?? null);
+    if (snap.quantOptions) setQuantOptions(snap.quantOptions);
+    setActiveGalleryId(app.id);
+    setSection(goToSection);
+    showNotice(
+      goToSection === 'test'
+        ? `Launched "${app.name}" in the Live Test Runner.`
+        : `Opened "${app.name}" in Mesh Assembler.`
+    );
+  };
+
+  const handleDuplicateGalleryApp = async (app: SavedGalleryApp) => {
+    const now = new Date().toISOString();
+    const copyId = `gallery_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const copyName = `${app.name} (Copy)`;
+    const copyEntry: SavedGalleryApp = {
+      ...app,
+      id: copyId,
+      name: copyName,
+      savedAt: now,
+      updatedAt: now,
+      snapshot: {
+        ...app.snapshot,
+        appName: copyName,
+        activeGalleryId: copyId,
+      },
+    };
+    await saveGalleryApp(copyEntry);
+    setGalleryApps((prev) => [copyEntry, ...prev]);
+    showNotice(`Created duplicate "${copyName}" in Gallery.`);
+  };
+
+  const handleDeleteGalleryApp = async (id: string) => {
+    const found = galleryApps.find((g) => g.id === id);
+    await deleteGalleryApp(id);
+    setGalleryApps((prev) => prev.filter((g) => g.id !== id));
+    if (activeGalleryId === id) {
+      setActiveGalleryId(null);
+    }
+    if (found) {
+      showNotice(`Deleted "${found.name}" from Gallery.`);
+    }
+  };
+
+  const handleDeleteGalleryAppsBatch = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    await deleteGalleryAppsBatch(ids);
+    setGalleryApps((prev) => prev.filter((g) => !idSet.has(g.id)));
+    if (activeGalleryId && idSet.has(activeGalleryId)) {
+      setActiveGalleryId(null);
+    }
+    showNotice(
+      `Deleted ${ids.length} saved ${ids.length === 1 ? 'app' : 'apps'} from Gallery.`
+    );
+  };
+
+  const handleImportWorkspaceJson = async (file: File) => {
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw) as PersistedWorkspaceSnapshot;
+      if (!parsed || !Array.isArray(parsed.pieces)) {
+        throw new Error('This file is not a valid AutoMind Studio workspace JSON.');
+      }
+      const importedName = parsed.appName || file.name.replace(/\.workspace\.json$/i, '') || 'Imported App';
+      const now = new Date().toISOString();
+      const newId = `gallery_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const assembledImported = assembleCoherentAutoMindApp(
+        importedName,
+        parsed.pieces,
+        parsed.customEdges ?? []
+      );
+      const layoutImported = reconcileSuggestedLayout(
+        parsed.suggestedLayout ?? null,
+        parsed.pieces,
+        assembledImported.edges
+      );
+      const previewHtml = layoutImported.navItems.some((n) => n.pieceId)
+        ? buildSuggestedAppHtml(importedName, layoutImported, parsed.pieces)
+        : assembledImported.standaloneHtml;
+
+      const entry: SavedGalleryApp = {
+        id: newId,
+        name: importedName,
+        notes: `Imported from ${file.name}`,
+        savedAt: now,
+        updatedAt: now,
+        pieceCount: parsed.pieces.length,
+        screenCount: parsed.pieces.filter((p) => p.role === 'screen').length,
+        totalBytes: assembledImported.totalBytes,
+        navStyle: layoutImported.navStyle,
+        previewHtml,
+        snapshot: {
+          ...parsed,
+          appName: importedName,
+          activeGalleryId: newId,
+        },
+      };
+
+      await saveGalleryApp(entry);
+      setGalleryApps((prev) => [entry, ...prev]);
+      handleLoadGalleryApp(entry, 'assembler');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Could not import workspace JSON file.'
+      );
+    }
   };
 
   const handleRestoreWorkspaceFromDrive = async (file: DriveFileItem) => {
@@ -1012,8 +1228,15 @@ export default function ${componentName}() {
       icon: Layers,
       count: pieces.length || undefined,
     },
+    { id: 'test', label: 'Test Runner', shortLabel: 'Test', icon: Play },
     { id: 'quantizer', label: 'App Quantizer', shortLabel: 'Quantize', icon: Cpu },
-    { id: 'artifacts', label: 'Saved & Guide', shortLabel: 'Saved', icon: BookOpen },
+    {
+      id: 'artifacts',
+      label: 'Gallery & Saved',
+      shortLabel: 'Gallery',
+      icon: LayoutGrid,
+      count: galleryApps.length || undefined,
+    },
   ];
 
   return (
@@ -1096,9 +1319,9 @@ export default function ${componentName}() {
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
                 aria-label="Close navigation"
-                className="rounded p-1.5 text-slate-500 hover:bg-slate-100"
+                className="flex min-h-[44px] min-w-[44px] -mr-2 items-center justify-center rounded text-slate-500 hover:bg-slate-100"
               >
-                <X className="h-4 w-4" />
+                <X className="h-5 w-5" />
               </button>
             </div>
             <nav className="flex-1 space-y-1 p-3">
@@ -1113,7 +1336,7 @@ export default function ${componentName}() {
                       setSection(item.id);
                       setMobileNavOpen(false);
                     }}
-                    className={`flex w-full items-center justify-between rounded-md px-3 py-2.5 text-sm font-medium ${
+                    className={`flex min-h-[46px] w-full items-center justify-between rounded-md px-3 py-2.5 text-sm font-medium ${
                       active ? 'bg-blue-50 text-blue-800' : 'text-slate-600 hover:bg-slate-100'
                     }`}
                   >
@@ -1212,8 +1435,8 @@ export default function ${componentName}() {
           </div>
         )}
 
-        {/* Active Workspace Viewport (extra bottom padding on mobile for bottom tab bar) */}
-        <main className="mx-auto w-full max-w-[1280px] flex-1 px-4 pt-5 pb-20 sm:px-6 lg:px-8 lg:py-6">
+        {/* Active Workspace Viewport (extra bottom padding on mobile for bottom tab bar + safe area) */}
+        <main className="mx-auto w-full max-w-[1280px] min-w-0 flex-1 px-3.5 pt-4 pb-24 sm:px-6 lg:px-8 lg:py-6">
           {section === 'locator' && (
             <DriveLocatorView
               profiles={PROJECT_PROFILES}
@@ -1282,6 +1505,7 @@ export default function ${componentName}() {
               onUploadLocalFiles={handleUploadLocalFiles}
               onLoadReferenceTemplate={handleLoadReferenceTemplate}
               onGoToAssembler={() => setSection('assembler')}
+              onOpenClearModal={() => setSaveClearModalMode('clear')}
               assembledCount={pieces.length}
             />
           )}
@@ -1298,6 +1522,7 @@ export default function ${componentName}() {
               uniformReport={uniformReport}
               canUndoUniform={Boolean(preUniformSnapshot)}
               lastSavedAt={lastSavedAt}
+              activeGalleryName={activeGalleryApp?.name ?? null}
               isAuthenticated={isAuthenticated}
               onTogglePiece={handleTogglePiece}
               onChangePieceLayer={handleChangePieceLayer}
@@ -1305,6 +1530,7 @@ export default function ${componentName}() {
               onSetAllMetadataIncluded={handleSetAllMetadataIncluded}
               onUpdatePieceContent={handleUpdatePieceContent}
               onRemovePiece={handleRemovePiece}
+              onRemovePiecesBatch={handleRemovePiecesBatch}
               onAddCustomPiece={handleAddCustomPiece}
               onAddCustomEdge={handleAddCustomEdge}
               onAutoLayout={() => setPieces((prev) => layoutPiecesOnCanvas(prev))}
@@ -1313,11 +1539,28 @@ export default function ${componentName}() {
               onCreateBlankScreen={handleCreateBlankScreen}
               onRunUniformFunction={handleRunUniformFunction}
               onUndoUniformFunction={handleUndoUniformFunction}
-              onClearWorkspace={handleClearWorkspace}
+              onOpenSaveModal={() => setSaveClearModalMode('save')}
+              onOpenClearModal={() => setSaveClearModalMode('clear')}
               onRequestSaveToDrive={requestSaveAssembledToDrive}
               onUploadLocalFiles={handleUploadLocalFiles}
               onGoToLocator={() => setSection('locator')}
+              onGoToTestRunner={() => setSection('test')}
               onGoToQuantizer={() => setSection('quantizer')}
+              onLoadReferenceTemplate={handleLoadReferenceTemplate}
+            />
+          )}
+
+          {section === 'test' && (
+            <ExecutableTestView
+              appName={appName}
+              pieces={pieces}
+              assembled={assembledApp}
+              suggestedLayout={suggestedLayout}
+              activeGalleryName={activeGalleryApp?.name ?? null}
+              onOpenSaveModal={() => setSaveClearModalMode('save')}
+              onOpenClearModal={() => setSaveClearModalMode('clear')}
+              onGoToAssembler={() => setSection('assembler')}
+              onGoToGallery={() => setSection('artifacts')}
               onLoadReferenceTemplate={handleLoadReferenceTemplate}
             />
           )}
@@ -1337,6 +1580,17 @@ export default function ${componentName}() {
 
           {section === 'artifacts' && (
             <SavedArtifactsView
+              galleryApps={galleryApps}
+              activeGalleryId={activeGalleryId}
+              hasWorkspacePieces={pieces.length > 0}
+              onOpenSaveModal={() => setSaveClearModalMode('save')}
+              onOpenClearModal={() => setSaveClearModalMode('clear')}
+              onLoadGalleryApp={handleLoadGalleryApp}
+              onDuplicateGalleryApp={handleDuplicateGalleryApp}
+              onDeleteGalleryApp={handleDeleteGalleryApp}
+              onDeleteGalleryAppsBatch={handleDeleteGalleryAppsBatch}
+              onImportWorkspaceJson={handleImportWorkspaceJson}
+              onLoadReferenceTemplate={handleLoadReferenceTemplate}
               isAuthenticated={isAuthenticated}
               isLoggingIn={isLoggingIn}
               onSignIn={handleSignIn}
@@ -1346,7 +1600,6 @@ export default function ${componentName}() {
               onRefresh={() => {
                 if (accessToken) loadSavedDriveArtifacts(accessToken);
               }}
-              hasWorkspacePieces={pieces.length > 0}
               onRequestSaveWorkspaceToDrive={() =>
                 requestSaveAssembledToDrive('workspace-snapshot')
               }
@@ -1357,34 +1610,52 @@ export default function ${componentName}() {
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation Bar (56px height, thumb-zone accessible) */}
+      {/* Mobile Fixed Bottom Navigation Bar (safe-area aware, thumb-zone accessible) */}
       <nav
         aria-label="Mobile navigation"
-        className="fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-4 border-t border-slate-200 bg-white/95 backdrop-blur-md lg:hidden"
+        className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md pb-safe lg:hidden"
       >
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = section === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setSection(item.id)}
-              className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                active ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              <span className="relative inline-flex items-center justify-center">
-                <Icon className="h-5 w-5" />
-                {item.count !== undefined && (
-                  <span className="ml-1 font-mono text-[10px] tabular-nums">{item.count}</span>
-                )}
-              </span>
-              <span className="leading-none">{item.shortLabel}</span>
-            </button>
-          );
-        })}
+        <div className="grid h-15 grid-cols-5">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = section === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSection(item.id)}
+                className={`flex min-h-[48px] flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
+                  active ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <span className="relative inline-flex items-center justify-center">
+                  <Icon className="h-5 w-5" />
+                  {item.count !== undefined && (
+                    <span className="ml-0.5 font-mono text-[10px] tabular-nums">{item.count}</span>
+                  )}
+                </span>
+                <span className="leading-none">{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
       </nav>
+
+      {/* Save to Gallery & Clear Workspace Dialog */}
+      <SaveClearModal
+        mode={saveClearModalMode}
+        appName={appName}
+        activeGalleryName={activeGalleryApp?.name ?? null}
+        pieceCount={pieces.length}
+        screenCount={pieces.filter((p) => p.role === 'screen').length}
+        totalBytes={assembledApp.totalBytes}
+        isAuthenticated={isAuthenticated}
+        onClose={() => setSaveClearModalMode(null)}
+        onSaveToGallery={handleSaveToGallery}
+        onSaveAndClear={handleSaveAndClear}
+        onClearWithoutSaving={handleClearWorkspace}
+        onBackupToDrive={() => requestSaveAssembledToDrive('workspace-snapshot')}
+      />
 
       {/* Mandatory User Confirmation Dialog before writing any file to Google Drive */}
       <DriveConfirmModal

@@ -620,22 +620,22 @@ export function assembleCoherentAutoMindApp(
       color: #0f172a;
       line-height: 1.5;
     }
-    .shell { display: grid; grid-template-columns: 260px 1fr; min-height: 100vh; }
-    @media (max-width: 760px) { .shell { grid-template-columns: 1fr; } }
+    .shell { display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; }
     aside {
       background: #ffffff;
       border-right: 1px solid #e2e8f0;
-      padding: 20px 16px;
+      padding: 16px 14px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 12px;
     }
-    .brand { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
     .meta { font-size: 12px; color: #64748b; }
     .nav-btn {
       width: 100%;
       text-align: left;
-      padding: 9px 10px;
+      min-height: 40px;
+      padding: 8px 10px;
       border: 1px solid transparent;
       border-radius: 6px;
       background: transparent;
@@ -645,20 +645,23 @@ export function assembleCoherentAutoMindApp(
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
     }
     .nav-btn:hover { background: #f1f5f9; }
     .nav-btn.active { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; font-weight: 600; }
-    main { padding: 24px 28px; overflow: auto; }
+    main { padding: 20px 22px; overflow: auto; min-width: 0; }
     .topbar {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 16px;
-      padding-bottom: 16px;
+      gap: 12px;
+      padding-bottom: 14px;
       border-bottom: 1px solid #e2e8f0;
-      margin-bottom: 20px;
+      margin-bottom: 16px;
     }
     .btn {
+      min-height: 38px;
       padding: 8px 14px;
       border-radius: 6px;
       border: 1px solid #cbd5e1;
@@ -670,13 +673,14 @@ export function assembleCoherentAutoMindApp(
     }
     .btn.primary { background: #1d4ed8; border-color: #1d4ed8; color: #ffffff; }
     .btn:hover { opacity: 0.92; }
-    .grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 20px; }
-    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .grid { display: grid; grid-template-columns: 1.1fr 1fr; gap: 16px; }
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
     .panel {
       background: #ffffff;
       border: 1px solid #e2e8f0;
       border-radius: 8px;
-      padding: 16px;
+      padding: 14px;
+      min-width: 0;
     }
     .panel h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
     pre {
@@ -687,24 +691,32 @@ export function assembleCoherentAutoMindApp(
       border-radius: 6px;
       font-size: 12px;
       overflow: auto;
-      max-height: 360px;
+      max-height: 320px;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
     .signal-row {
       display: flex;
+      flex-wrap: wrap;
       gap: 8px;
       margin-bottom: 12px;
     }
     input[type="text"] {
       flex: 1;
+      min-width: 160px;
+      min-height: 40px;
       padding: 8px 12px;
       border: 1px solid #cbd5e1;
       border-radius: 6px;
-      font-size: 13px;
+      font-size: 14px;
     }
     .log-list { list-style: none; padding: 0; margin: 0; font-size: 12px; font-family: ui-monospace, monospace; }
     .log-list li { padding: 6px 0; border-bottom: 1px solid #f1f5f9; display: flex; justify-content: space-between; gap: 10px; }
     .node-chip { font-weight: 600; color: #1d4ed8; }
+    @media (max-width: 720px) {
+      .shell { grid-template-columns: 1fr; }
+      aside { border-right: 0; border-bottom: 1px solid #e2e8f0; padding: 12px; gap: 8px; }
+      main { padding: 14px 12px; }
+    }
     ${cssPieces}
   </style>
 </head>

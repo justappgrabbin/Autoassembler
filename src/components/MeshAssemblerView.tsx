@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import {
   Archive,
   ArrowUpRight,
+  BookmarkPlus,
   Code2,
   Cpu,
   Download,
@@ -12,10 +13,10 @@ import {
   LayoutGrid,
   Monitor,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   SlidersHorizontal,
-  Smartphone,
   Sparkles,
   Trash2,
   Upload,
@@ -36,6 +37,7 @@ import { formatBytes } from '../utils/appQuantizer';
 import { buildActualScreenPreview } from '../utils/screenPreviewer';
 import { buildSuggestedAppHtml } from '../utils/autoAssembler';
 import { LayoutEditorView } from './LayoutEditorView';
+import { PreviewStage } from './PreviewStage';
 
 interface MeshAssemblerViewProps {
   appName: string;
@@ -48,6 +50,7 @@ interface MeshAssemblerViewProps {
   uniformReport: UniformizationReport | null;
   canUndoUniform: boolean;
   lastSavedAt: string | null;
+  activeGalleryName: string | null;
   isAuthenticated: boolean;
   onTogglePiece: (id: string) => void;
   onChangePieceLayer: (id: string, layer: MeshLayer) => void;
@@ -55,6 +58,7 @@ interface MeshAssemblerViewProps {
   onSetAllMetadataIncluded: (included: boolean) => void;
   onUpdatePieceContent: (id: string, content: string) => void;
   onRemovePiece: (id: string) => void;
+  onRemovePiecesBatch: (ids: string[]) => void;
   onAddCustomPiece: (name: string, layer: MeshLayer) => void;
   onAddCustomEdge: (fromId: string, toId: string) => void;
   onAutoLayout: () => void;
@@ -63,13 +67,15 @@ interface MeshAssemblerViewProps {
   onCreateBlankScreen: (screenTitle: string) => void;
   onRunUniformFunction: () => void;
   onUndoUniformFunction: () => void;
-  onClearWorkspace: () => void;
+  onOpenSaveModal: () => void;
+  onOpenClearModal: () => void;
   onRequestSaveToDrive: (
     artifactType: 'assembled-html' | 'assembled-manifest' | 'workspace-snapshot',
     overrideHtml?: string
   ) => void;
   onUploadLocalFiles: (files: FileList) => void;
   onGoToLocator: () => void;
+  onGoToTestRunner: () => void;
   onGoToQuantizer: () => void;
   onLoadReferenceTemplate: () => void;
 }
@@ -85,6 +91,7 @@ export function MeshAssemblerView({
   uniformReport,
   canUndoUniform,
   lastSavedAt,
+  activeGalleryName,
   isAuthenticated,
   onTogglePiece,
   onChangePieceLayer,
@@ -92,6 +99,7 @@ export function MeshAssemblerView({
   onSetAllMetadataIncluded,
   onUpdatePieceContent,
   onRemovePiece,
+  onRemovePiecesBatch,
   onAddCustomPiece,
   onAddCustomEdge,
   onAutoLayout,
@@ -100,10 +108,12 @@ export function MeshAssemblerView({
   onCreateBlankScreen,
   onRunUniformFunction,
   onUndoUniformFunction,
-  onClearWorkspace,
+  onOpenSaveModal,
+  onOpenClearModal,
   onRequestSaveToDrive,
   onUploadLocalFiles,
   onGoToLocator,
+  onGoToTestRunner,
   onGoToQuantizer,
   onLoadReferenceTemplate,
 }: MeshAssemblerViewProps) {
@@ -121,7 +131,8 @@ export function MeshAssemblerView({
   );
 
   const [isEditingLayout, setIsEditingLayout] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [massDeleteMode, setMassDeleteMode] = useState(false);
+  const [deleteSelectedIds, setDeleteSelectedIds] = useState<Set<string>>(new Set());
   const [selectedPieceId, setSelectedPieceId] = useState<string | null>(
     screenPieces[0]?.id ?? pieces[0]?.id ?? null
   );
@@ -131,7 +142,6 @@ export function MeshAssemblerView({
   const [activeTab, setActiveTab] = useState<
     'suggested' | 'screens' | 'preview' | 'source' | 'manifest'
   >('suggested');
-  const [screenViewport, setScreenViewport] = useState<'desktop' | 'phone'>('desktop');
   const [manifestSubView, setManifestSubView] = useState<'manifest' | 'uniform'>('manifest');
   const [pieceBucket, setPieceBucket] = useState<'core' | 'metadata' | 'skipped'>('core');
   const [showMobileSvgGraph, setShowMobileSvgGraph] = useState(false);
@@ -286,24 +296,24 @@ export function MeshAssemblerView({
           </p>
         </div>
 
-        <section className="rounded-lg border border-slate-200 bg-white px-6 py-14 text-center">
+        <section className="rounded-lg border border-slate-200 bg-white px-4 py-10 sm:px-6 sm:py-14 text-center">
           <p className="text-base font-semibold text-slate-900">No pieces loaded into the assembler</p>
           <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
             Import files or .zip archives from Google Drive or your device, or load the Reference
             Template to test actual screen previews, metadata separation, and quantization.
           </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+          <div className="mt-6 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-center gap-2.5 sm:gap-3">
             <button
               type="button"
               onClick={onGoToLocator}
-              className="min-h-[44px] rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+              className="min-h-[44px] w-full sm:w-auto rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
             >
               Open Drive Locator
             </button>
             <button
               type="button"
               onClick={() => assemblerFileInputRef.current?.click()}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[44px] w-full sm:w-auto items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <Upload className="h-4 w-4 text-slate-500" />
               Import Local .zip / Files
@@ -311,7 +321,7 @@ export function MeshAssemblerView({
             <button
               type="button"
               onClick={onLoadReferenceTemplate}
-              className="min-h-[44px] rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="min-h-[44px] w-full sm:w-auto rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               Load Reference Template
             </button>
@@ -359,7 +369,7 @@ export function MeshAssemblerView({
               type="text"
               value={appName}
               onChange={(e) => onAppNameChange(e.target.value)}
-              className="max-w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 font-display text-xl font-semibold tracking-tight text-slate-900 focus:border-blue-600 focus:outline-none"
+              className="w-full sm:w-auto max-w-full min-h-[44px] rounded-md border border-slate-300 bg-white px-3 py-1.5 font-display text-lg sm:text-xl font-semibold tracking-tight text-slate-900 focus:border-blue-600 focus:outline-none"
             />
             <span className="text-xs text-slate-500 font-mono tabular-nums">
               {assembled.pieces.length} active · {screenPieces.length} screens ·{' '}
@@ -369,49 +379,28 @@ export function MeshAssemblerView({
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
             <span>
-              {formattedSavedTime
-                ? `Auto-saved locally at ${formattedSavedTime}`
+              {activeGalleryName
+                ? `Gallery: ${activeGalleryName}`
+                : formattedSavedTime
+                ? `Auto-saved at ${formattedSavedTime}`
                 : 'Workspace auto-saves in this browser'}
             </span>
             {isAuthenticated && (
               <button
                 type="button"
                 onClick={() => onRequestSaveToDrive('workspace-snapshot')}
-                className="font-medium text-blue-700 hover:underline whitespace-nowrap"
+                className="inline-flex min-h-[36px] sm:min-h-0 items-center font-medium text-blue-700 hover:underline whitespace-nowrap"
               >
-                Back Up Snapshot to Drive
+                Back Up to Drive
               </button>
             )}
-            {!confirmClear ? (
-              <button
-                type="button"
-                onClick={() => setConfirmClear(true)}
-                className="font-medium text-slate-500 hover:text-red-600 whitespace-nowrap"
-              >
-                Clear Workspace
-              </button>
-            ) : (
-              <span className="inline-flex items-center gap-2 text-red-700 font-medium">
-                Clear all pieces?
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmClear(false);
-                    onClearWorkspace();
-                  }}
-                  className="underline font-semibold"
-                >
-                  Confirm
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(false)}
-                  className="text-slate-600 underline"
-                >
-                  Cancel
-                </button>
-              </span>
-            )}
+            <button
+              type="button"
+              onClick={onOpenClearModal}
+              className="inline-flex min-h-[36px] sm:min-h-0 items-center font-medium text-slate-500 hover:text-red-600 whitespace-nowrap"
+            >
+              Clear Workspace
+            </button>
           </div>
 
           {uniformReport && (
@@ -447,11 +436,27 @@ export function MeshAssemblerView({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full xl:w-auto shrink-0">
+          <button
+            type="button"
+            onClick={onGoToTestRunner}
+            className="col-span-2 sm:col-span-1 inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+          >
+            <Play className="h-3.5 w-3.5" />
+            Run &amp; Test App
+          </button>
+          <button
+            type="button"
+            onClick={onOpenSaveModal}
+            className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-teal-700 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
+          >
+            <BookmarkPlus className="h-3.5 w-3.5" />
+            Save to Gallery
+          </button>
           <button
             type="button"
             onClick={() => setIsEditingLayout(true)}
-            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-blue-700 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-blue-700 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100 whitespace-nowrap shrink-0"
           >
             <Pencil className="h-3.5 w-3.5" />
             Edit Layout &amp; Links
@@ -459,15 +464,15 @@ export function MeshAssemblerView({
           <button
             type="button"
             onClick={onRunUniformFunction}
-            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-teal-700 bg-teal-50 px-3 py-2 text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            Run Uniform Function
+            <SlidersHorizontal className="h-3.5 w-3.5 text-teal-700" />
+            Uniform Function
           </button>
           <button
             type="button"
             onClick={() => assemblerFileInputRef.current?.click()}
-            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Upload className="h-3.5 w-3.5" />
             Import .zip / Files
@@ -475,7 +480,7 @@ export function MeshAssemblerView({
           <button
             type="button"
             onClick={handleDownloadHtml}
-            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
             Export HTML
@@ -483,7 +488,7 @@ export function MeshAssemblerView({
           <button
             type="button"
             onClick={handleDownloadZip}
-            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Archive className="h-3.5 w-3.5" />
             Export ZIP
@@ -497,7 +502,7 @@ export function MeshAssemblerView({
                   suggestedLayout.navItems.length > 0 ? suggestedAppHtml : undefined
                 )
               }
-              className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               <HardDriveUpload className="h-3.5 w-3.5 text-blue-700" />
               Save to Drive
@@ -506,10 +511,18 @@ export function MeshAssemblerView({
           <button
             type="button"
             onClick={onGoToQuantizer}
-            className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
-            <Cpu className="h-3.5 w-3.5" />
+            <Cpu className="h-3.5 w-3.5 text-blue-700" />
             Quantize App
+          </button>
+          <button
+            type="button"
+            onClick={onOpenClearModal}
+            className="inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap shrink-0"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Restart Project
           </button>
         </div>
       </div>
@@ -517,13 +530,13 @@ export function MeshAssemblerView({
       {/* Main Split Workspace: On mobile, stack the Preview Screens ON TOP of the Piece Triage Menu */}
       <div className="grid gap-6 xl:grid-cols-12">
         {/* Live Preview Screens / Source Editor / Manifest (FIRST on mobile, right on desktop) */}
-        <section className="order-1 xl:order-2 rounded-lg border border-slate-200 bg-white xl:col-span-7 flex flex-col">
+        <section className="order-1 xl:order-2 rounded-lg border border-slate-200 bg-white xl:col-span-7 flex flex-col min-w-0 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5 sm:px-4">
-            <div className="inline-flex w-full sm:w-auto overflow-x-auto rounded-md bg-slate-100 p-1">
+            <div className="flex w-full sm:w-auto overflow-x-auto rounded-md bg-slate-100 p-1">
               <button
                 type="button"
                 onClick={() => setActiveTab('suggested')}
-                className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex flex-1 sm:flex-none min-h-[42px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'suggested'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -535,7 +548,7 @@ export function MeshAssemblerView({
               <button
                 type="button"
                 onClick={() => setActiveTab('screens')}
-                className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex flex-1 sm:flex-none min-h-[42px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'screens'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -547,7 +560,7 @@ export function MeshAssemblerView({
               <button
                 type="button"
                 onClick={() => setActiveTab('preview')}
-                className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex flex-1 sm:flex-none min-h-[42px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'preview'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -559,7 +572,7 @@ export function MeshAssemblerView({
               <button
                 type="button"
                 onClick={() => setActiveTab('source')}
-                className={`inline-flex flex-1 sm:flex-none min-h-[38px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex flex-1 sm:flex-none min-h-[42px] sm:min-h-0 items-center justify-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'source'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -571,7 +584,7 @@ export function MeshAssemblerView({
               <button
                 type="button"
                 onClick={() => setActiveTab('manifest')}
-                className={`flex-1 sm:flex-none min-h-[38px] sm:min-h-0 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex-1 sm:flex-none min-h-[42px] sm:min-h-0 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'manifest'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -581,52 +594,21 @@ export function MeshAssemblerView({
               </button>
             </div>
 
-            {(activeTab === 'suggested' || activeTab === 'screens') && (
-              <div className="inline-flex rounded-md bg-slate-100 p-0.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setScreenViewport('desktop')}
-                  aria-label="Desktop preview width"
-                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium ${
-                    screenViewport === 'desktop'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  <Monitor className="h-3.5 w-3.5" />
-                  Full
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setScreenViewport('phone')}
-                  aria-label="Phone preview width"
-                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium ${
-                    screenViewport === 'phone'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  <Smartphone className="h-3.5 w-3.5" />
-                  Phone
-                </button>
-              </div>
-            )}
-
             {activeTab === 'manifest' && isAuthenticated && (
               <button
                 type="button"
                 onClick={() => onRequestSaveToDrive('assembled-manifest')}
-                className="min-h-[36px] text-xs font-medium text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0"
+                className="min-h-[40px] sm:min-h-[36px] text-xs font-medium text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0"
               >
                 Save Manifest to Drive
               </button>
             )}
           </div>
 
-          <div className="flex-1 min-h-[420px]">
+          <div className="flex-1 flex flex-col min-h-[360px]">
             {activeTab === 'suggested' && (
-              <div className="flex flex-col">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-blue-50/60 px-4 py-2.5">
+              <div className="flex flex-col flex-1">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 border-b border-slate-200 bg-blue-50/60 px-3.5 py-2 sm:px-4">
                   <div className="min-w-0 text-xs text-slate-700">
                     <span className="font-semibold text-blue-900">
                       {suggestedLayout.isCustomized
@@ -634,50 +616,45 @@ export function MeshAssemblerView({
                         : 'Auto-Assembled Suggestion: '}
                     </span>
                     {suggestedLayout.isCustomized
-                      ? `${suggestedLayout.navItems.filter((n) => n.visibleInNav).length} front nav links · ${suggestedLayout.screenLinks.length} screen jump links`
+                      ? `${suggestedLayout.navItems.filter((n) => n.visibleInNav).length} front nav links · ${suggestedLayout.screenLinks.length} jump links`
                       : suggestedLayout.summary}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => setIsEditingLayout(true)}
-                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md bg-blue-700 px-3 py-1 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
+                      className="inline-flex flex-1 sm:flex-none min-h-[40px] sm:min-h-[32px] items-center justify-center gap-1.5 rounded-md bg-blue-700 px-3 py-1 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
                     >
-                      <Pencil className="h-3 w-3" />
+                      <Pencil className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                       Edit Layout &amp; Links
                     </button>
                     {suggestedLayout.isCustomized && (
                       <button
                         type="button"
                         onClick={onResetSuggestedLayout}
-                        className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                        className="inline-flex min-h-[40px] sm:min-h-[32px] items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                       >
-                        <RotateCcw className="h-3 w-3" />
+                        <RotateCcw className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                         Re-Suggest
                       </button>
                     )}
                   </div>
                 </div>
 
-                <div className="flex justify-center bg-slate-100/70 p-3 sm:p-4 rounded-b-lg">
-                  <iframe
-                    key={`suggested-${suggestedLayout.navStyle}-${suggestedLayout.navItems.length}-${suggestedLayout.screenLinks.length}-${suggestedLayout.generatedAt}`}
-                    title="Auto-Assembled Multi-Screen App Preview"
-                    sandbox="allow-scripts"
-                    srcDoc={suggestedAppHtml}
-                    className={`h-[460px] sm:h-[540px] border border-slate-200 bg-white rounded-md transition-all ${
-                      screenViewport === 'phone' ? 'w-[390px] max-w-full shadow-md' : 'w-full'
-                    }`}
-                  />
-                </div>
+                <PreviewStage
+                  iframeKey={`suggested-${suggestedLayout.navStyle}-${suggestedLayout.navItems.length}-${suggestedLayout.screenLinks.length}-${suggestedLayout.generatedAt}`}
+                  title="Auto-Assembled Multi-Screen App Preview"
+                  srcDoc={suggestedAppHtml}
+                  metaText={`${suggestedLayout.navItems.filter((n) => n.visibleInNav).length} screens linked`}
+                />
               </div>
             )}
 
             {activeTab === 'screens' && (
-              <div className="flex flex-col">
+              <div className="flex flex-col flex-1">
                 {/* Screen picker strip */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2.5">
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-2 sm:px-4">
+                  <div className="flex items-center gap-2 min-w-0 w-full sm:w-auto">
                     <label
                       htmlFor="actual-screen-select"
                       className="text-xs font-medium text-slate-600 whitespace-nowrap"
@@ -691,7 +668,7 @@ export function MeshAssemblerView({
                         setSelectedScreenId(e.target.value);
                         setSelectedPieceId(e.target.value);
                       }}
-                      className="max-w-[260px] sm:max-w-sm rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
+                      className="min-w-0 flex-1 sm:flex-none sm:max-w-sm min-h-[40px] sm:min-h-[32px] rounded-md border border-slate-300 bg-white px-2.5 py-1 text-base sm:text-xs font-mono text-slate-900 focus:border-blue-600 focus:outline-none"
                     >
                       {screenPieces.length > 0 && (
                         <optgroup label="Detected UI Screens">
@@ -720,40 +697,35 @@ export function MeshAssemblerView({
                   )}
                 </div>
 
-                <div className="flex justify-center bg-slate-100/70 p-3 sm:p-4 rounded-b-lg">
-                  {actualScreenPreview ? (
-                    <iframe
-                      key={`${activeScreenPiece?.id}-${activeScreenPiece?.byteSize}`}
-                      title={`Actual Screen Preview — ${activeScreenPiece?.name ?? 'Screen'}`}
-                      sandbox="allow-scripts"
-                      srcDoc={actualScreenPreview.html}
-                      className={`h-[440px] sm:h-[520px] border border-slate-200 bg-white rounded-md transition-all ${
-                        screenViewport === 'phone' ? 'w-[390px] max-w-full shadow-md' : 'w-full'
-                      }`}
-                    />
-                  ) : (
-                    <div className="py-16 text-center text-sm text-slate-500">
-                      Select any HTML, TSX, JSX, SVG, or Markdown file to preview its rendered screen.
-                    </div>
-                  )}
-                </div>
+                {actualScreenPreview ? (
+                  <PreviewStage
+                    iframeKey={`${activeScreenPiece?.id}-${activeScreenPiece?.byteSize}`}
+                    title={`Actual Screen Preview — ${activeScreenPiece?.name ?? 'Screen'}`}
+                    srcDoc={actualScreenPreview.html}
+                    metaText={activeScreenPiece?.name ?? 'Screen'}
+                  />
+                ) : (
+                  <div className="py-16 px-4 text-center text-sm text-slate-500">
+                    Select any HTML, TSX, JSX, SVG, or Markdown file to preview its rendered screen.
+                  </div>
+                )}
               </div>
             )}
 
             {activeTab === 'preview' && (
-              <iframe
+              <PreviewStage
+                iframeKey={`signal-${assembled.pieces.length}-${assembled.totalBytes}`}
                 title="Live Assembled Application Preview"
-                sandbox="allow-scripts"
                 srcDoc={assembled.standaloneHtml}
-                className="h-[440px] sm:h-[520px] w-full border-0 rounded-b-lg bg-white"
+                metaText="Interactive Signal Shell"
               />
             )}
 
             {activeTab === 'source' && selectedPiece && (
-              <div className="flex h-[440px] sm:h-[520px] flex-col">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs text-slate-600">
+              <div className="flex h-[52vh] min-h-[360px] max-h-[520px] sm:h-[520px] sm:max-h-none flex-col">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50 px-3.5 py-2 sm:px-4 text-xs text-slate-600">
                   <div className="min-w-0">
-                    <span className="font-mono font-medium text-slate-900">
+                    <span className="font-mono font-medium text-slate-900 break-all">
                       {selectedPiece.name}
                     </span>
                     <span className="mx-1.5 text-slate-300">·</span>
@@ -770,7 +742,7 @@ export function MeshAssemblerView({
                       <button
                         type="button"
                         onClick={() => onChangePieceRole(selectedPiece.id, 'core')}
-                        className="font-medium text-blue-700 hover:underline whitespace-nowrap"
+                        className="inline-flex min-h-[36px] sm:min-h-0 items-center font-medium text-blue-700 hover:underline whitespace-nowrap"
                       >
                         Promote to Core
                       </button>
@@ -778,7 +750,7 @@ export function MeshAssemblerView({
                       <button
                         type="button"
                         onClick={() => onChangePieceRole(selectedPiece.id, 'metadata')}
-                        className="font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
+                        className="inline-flex min-h-[36px] sm:min-h-0 items-center font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
                       >
                         Move to Metadata
                       </button>
@@ -790,19 +762,19 @@ export function MeshAssemblerView({
                   onChange={(e) => onUpdatePieceContent(selectedPiece.id, e.target.value)}
                   spellCheck={false}
                   aria-label={`Source editor for ${selectedPiece.name}`}
-                  className="flex-1 w-full resize-none bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none rounded-b-lg"
+                  className="flex-1 w-full resize-none bg-slate-950 p-3.5 sm:p-4 font-mono text-sm sm:text-xs leading-relaxed text-slate-100 focus:outline-none rounded-b-lg"
                 />
               </div>
             )}
 
             {activeTab === 'manifest' && (
-              <div className="flex h-[440px] sm:h-[520px] flex-col">
+              <div className="flex h-[52vh] min-h-[360px] max-h-[520px] sm:h-[520px] sm:max-h-none flex-col">
                 {uniformReport && (
-                  <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2">
+                  <div className="flex items-center gap-2 overflow-x-auto border-b border-slate-200 bg-slate-50 px-3.5 py-2 sm:px-4">
                     <button
                       type="button"
                       onClick={() => setManifestSubView('manifest')}
-                      className={`rounded px-2.5 py-1 text-xs font-medium ${
+                      className={`min-h-[38px] sm:min-h-0 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
                         manifestSubView === 'manifest'
                           ? 'bg-white text-slate-900 shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
@@ -813,7 +785,7 @@ export function MeshAssemblerView({
                     <button
                       type="button"
                       onClick={() => setManifestSubView('uniform')}
-                      className={`rounded px-2.5 py-1 text-xs font-medium ${
+                      className={`min-h-[38px] sm:min-h-0 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 ${
                         manifestSubView === 'uniform'
                           ? 'bg-white text-slate-900 shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
@@ -823,7 +795,7 @@ export function MeshAssemblerView({
                     </button>
                   </div>
                 )}
-                <pre className="flex-1 overflow-auto bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 rounded-b-lg">
+                <pre className="flex-1 overflow-auto bg-slate-950 p-3.5 sm:p-4 font-mono text-xs leading-relaxed text-slate-100 rounded-b-lg">
                   {manifestSubView === 'uniform' && uniformReport
                     ? uniformReport.uniformModuleCode
                     : assembled.manifestJson}
@@ -834,28 +806,48 @@ export function MeshAssemblerView({
         </section>
 
         {/* Piece Triage & Assumed Metadata Separator Menu (SECOND on mobile, left on desktop) */}
-        <section className="order-2 xl:order-1 rounded-lg border border-slate-200 bg-white xl:col-span-5 flex flex-col">
-          <div className="border-b border-slate-200 px-4 py-3 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+        <section className="order-2 xl:order-1 rounded-lg border border-slate-200 bg-white xl:col-span-5 flex flex-col min-w-0 overflow-hidden">
+          <div className="border-b border-slate-200 px-3.5 py-3 sm:px-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">
                 ZIP &amp; Drive Pieces ({pieces.length})
               </h2>
-              <button
-                type="button"
-                onClick={() => setShowAddPieceForm((v) => !v)}
-                className="inline-flex min-h-[36px] items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-900 whitespace-nowrap shrink-0"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                New Piece
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMassDeleteMode((v) => !v);
+                    setDeleteSelectedIds(new Set());
+                  }}
+                  className={`inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium whitespace-nowrap ${
+                    massDeleteMode
+                      ? 'border-red-600 bg-red-50 text-red-700'
+                      : 'border-slate-200 bg-white text-slate-600 hover:border-red-200 hover:text-red-700'
+                  }`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {massDeleteMode ? 'Done' : 'Mass Delete'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddPieceForm((v) => !v)}
+                  className="inline-flex min-h-[40px] sm:min-h-[34px] items-center gap-1 rounded-md px-2 text-xs font-medium text-blue-700 hover:bg-blue-50 whitespace-nowrap"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New Piece
+                </button>
+              </div>
             </div>
 
             {/* Lossless Bucket Tabs: Core & Screens | Assumed Metadata | Archive Ledger */}
-            <div className="inline-flex w-full overflow-x-auto rounded-md bg-slate-100 p-1">
+            <div className="flex w-full overflow-x-auto rounded-md bg-slate-100 p-1">
               <button
                 type="button"
-                onClick={() => setPieceBucket('core')}
-                className={`flex-1 min-h-[36px] rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                onClick={() => {
+                  setPieceBucket('core');
+                  setDeleteSelectedIds(new Set());
+                }}
+                className={`flex-1 min-h-[42px] sm:min-h-[36px] rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   pieceBucket === 'core'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -865,8 +857,11 @@ export function MeshAssemblerView({
               </button>
               <button
                 type="button"
-                onClick={() => setPieceBucket('metadata')}
-                className={`flex-1 min-h-[36px] rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                onClick={() => {
+                  setPieceBucket('metadata');
+                  setDeleteSelectedIds(new Set());
+                }}
+                className={`flex-1 min-h-[42px] sm:min-h-[36px] rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   pieceBucket === 'metadata'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -878,7 +873,7 @@ export function MeshAssemblerView({
                 <button
                   type="button"
                   onClick={() => setPieceBucket('skipped')}
-                  className={`flex-1 min-h-[36px] rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`flex-1 min-h-[42px] sm:min-h-[36px] rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     pieceBucket === 'skipped'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -890,22 +885,92 @@ export function MeshAssemblerView({
             </div>
           </div>
 
+          {massDeleteMode && pieceBucket !== 'skipped' && (
+            <div className="border-b border-red-200 bg-red-50/70 px-3.5 py-3 sm:px-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-900">
+                <span className="font-semibold">
+                  Mass Delete Mode — select pieces below or use quick actions:
+                </span>
+                <span className="font-mono tabular-nums">
+                  {deleteSelectedIds.size} selected
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDeleteSelectedIds(new Set(visibleBucketPieces.map((p) => p.id)))
+                  }
+                  className="min-h-[36px] sm:min-h-[30px] rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Select All ({visibleBucketPieces.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDeleteSelectedIds(
+                      new Set(visibleBucketPieces.filter((p) => !p.included).map((p) => p.id))
+                    )
+                  }
+                  className="min-h-[36px] sm:min-h-[30px] rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Select Unchecked ({visibleBucketPieces.filter((p) => !p.included).length})
+                </button>
+                {deleteSelectedIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDeleteSelectedIds(new Set())}
+                    className="min-h-[36px] sm:min-h-[30px] rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    None
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={deleteSelectedIds.size === 0}
+                  onClick={() => {
+                    onRemovePiecesBatch(Array.from(deleteSelectedIds));
+                    setDeleteSelectedIds(new Set());
+                  }}
+                  className="inline-flex min-h-[42px] sm:min-h-[34px] items-center justify-center gap-1.5 rounded-md bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete Selected ({deleteSelectedIds.size})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMassDeleteMode(false);
+                    setDeleteSelectedIds(new Set());
+                    onOpenClearModal();
+                  }}
+                  className="inline-flex min-h-[42px] sm:min-h-[34px] items-center justify-center gap-1.5 rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 whitespace-nowrap"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Delete All &amp; Restart
+                </button>
+              </div>
+            </div>
+          )}
+
           {showAddPieceForm && (
             <form
               onSubmit={handleCreatePiece}
-              className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3"
+              className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 border-b border-slate-200 bg-slate-50 px-3.5 py-3 sm:px-4"
             >
               <input
                 type="text"
                 value={newPieceName}
                 onChange={(e) => setNewPieceName(e.target.value)}
                 placeholder="e.g. DashboardScreen.tsx"
-                className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
+                className="min-w-0 flex-1 min-h-[44px] sm:min-h-0 rounded-md border border-slate-300 bg-white px-3 py-2 sm:px-2.5 sm:py-1.5 text-base sm:text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
               />
               <select
                 value={newPieceLayer}
                 onChange={(e) => setNewPieceLayer(e.target.value as MeshLayer)}
-                className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
+                className="min-h-[44px] sm:min-h-0 rounded-md border border-slate-300 bg-white px-2.5 py-2 sm:px-2 sm:py-1.5 text-base sm:text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
               >
                 {LAYER_ORDER.map((l) => (
                   <option key={l} value={l}>
@@ -915,7 +980,7 @@ export function MeshAssemblerView({
               </select>
               <button
                 type="submit"
-                className="rounded-md bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+                className="min-h-[44px] sm:min-h-0 rounded-md bg-blue-700 px-3 py-2 sm:py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
               >
                 Create
               </button>
@@ -980,25 +1045,53 @@ export function MeshAssemblerView({
             <ul className="divide-y divide-slate-100 overflow-y-auto max-h-[500px]">
               {visibleBucketPieces.map((piece) => {
                 const isSelected = selectedPiece?.id === piece.id;
+                const isMarkedForDelete = deleteSelectedIds.has(piece.id);
+                const toggleDeleteMark = () => {
+                  setDeleteSelectedIds((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(piece.id)) next.delete(piece.id);
+                    else next.add(piece.id);
+                    return next;
+                  });
+                };
+
                 return (
                   <li
                     key={piece.id}
-                    className={`px-4 py-3 transition-colors ${
-                      isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                    className={`px-3.5 py-3 sm:px-4 transition-colors ${
+                      massDeleteMode && isMarkedForDelete
+                        ? 'bg-red-50/80'
+                        : isSelected
+                        ? 'bg-blue-50/60'
+                        : 'hover:bg-slate-50'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5 min-w-0">
+                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5">
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
                         <input
                           type="checkbox"
-                          checked={piece.included}
-                          onChange={() => onTogglePiece(piece.id)}
-                          aria-label={`Include ${piece.name}`}
-                          className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 shrink-0"
+                          checked={massDeleteMode ? isMarkedForDelete : piece.included}
+                          onChange={() =>
+                            massDeleteMode ? toggleDeleteMark() : onTogglePiece(piece.id)
+                          }
+                          aria-label={
+                            massDeleteMode
+                              ? `Select ${piece.name} to delete`
+                              : `Include ${piece.name}`
+                          }
+                          className={`mt-1 h-5 w-5 sm:h-4 sm:w-4 rounded border-slate-300 shrink-0 ${
+                            massDeleteMode
+                              ? 'text-red-600 focus:ring-red-600'
+                              : 'text-blue-700 focus:ring-blue-600'
+                          }`}
                         />
                         <button
                           type="button"
                           onClick={() => {
+                            if (massDeleteMode) {
+                              toggleDeleteMark();
+                              return;
+                            }
                             setSelectedPieceId(piece.id);
                             if (piece.role === 'screen') {
                               setSelectedScreenId(piece.id);
@@ -1007,12 +1100,12 @@ export function MeshAssemblerView({
                               setActiveTab('source');
                             }
                           }}
-                          className="text-left min-w-0"
+                          className="text-left min-w-0 flex-1"
                         >
                           <div className="truncate text-sm font-medium text-slate-900">
                             {piece.name}
                           </div>
-                          <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums">
+                          <div className="mt-0.5 text-xs text-slate-500 font-mono tabular-nums break-words">
                             {piece.role === 'screen'
                               ? 'Screen'
                               : piece.role === 'metadata'
@@ -1028,42 +1121,44 @@ export function MeshAssemblerView({
                         </button>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        {piece.role === 'metadata' ? (
+                      {!massDeleteMode && (
+                        <div className="flex items-center justify-end gap-1.5 pl-7 sm:pl-0 shrink-0">
+                          {piece.role === 'metadata' ? (
+                            <button
+                              type="button"
+                              onClick={() => onChangePieceRole(piece.id, 'core')}
+                              title="Promote to Core App"
+                              className="inline-flex min-h-[42px] sm:min-h-[34px] items-center gap-1 rounded border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 whitespace-nowrap"
+                            >
+                              <ArrowUpRight className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
+                              Promote
+                            </button>
+                          ) : (
+                            <select
+                              aria-label={`Layer for ${piece.name}`}
+                              value={piece.layer}
+                              onChange={(e) =>
+                                onChangePieceLayer(piece.id, e.target.value as MeshLayer)
+                              }
+                              className="min-h-[42px] sm:min-h-[34px] rounded border border-slate-200 bg-white px-2.5 py-1 text-base sm:text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
+                            >
+                              {LAYER_ORDER.map((l) => (
+                                <option key={l} value={l}>
+                                  {LAYER_META[l].shortLabel}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                           <button
                             type="button"
-                            onClick={() => onChangePieceRole(piece.id, 'core')}
-                            title="Promote to Core App"
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 whitespace-nowrap"
+                            onClick={() => onRemovePiece(piece.id)}
+                            aria-label={`Remove ${piece.name}`}
+                            className="flex min-h-[42px] min-w-[42px] sm:min-h-[34px] sm:min-w-[34px] items-center justify-center rounded border border-slate-200 sm:border-transparent text-slate-500 sm:text-slate-400 hover:bg-slate-100 hover:text-red-600"
                           >
-                            <ArrowUpRight className="h-3 w-3" />
-                            Promote
+                            <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                           </button>
-                        ) : (
-                          <select
-                            aria-label={`Layer for ${piece.name}`}
-                            value={piece.layer}
-                            onChange={(e) =>
-                              onChangePieceLayer(piece.id, e.target.value as MeshLayer)
-                            }
-                            className="min-h-[34px] rounded border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:border-blue-600 focus:outline-none"
-                          >
-                            {LAYER_ORDER.map((l) => (
-                              <option key={l} value={l}>
-                                {LAYER_META[l].shortLabel}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onRemovePiece(piece.id)}
-                          aria-label={`Remove ${piece.name}`}
-                          className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-red-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                        </div>
+                      )}
                     </div>
                   </li>
                 );
@@ -1074,9 +1169,9 @@ export function MeshAssemblerView({
       </div>
 
       {/* Dependency Graph Section (stacked cleanly below preview/triage on phones, full canvas on desktop) */}
-      <section className="rounded-lg border border-slate-200 bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
-          <div>
+      <section className="rounded-lg border border-slate-200 bg-white min-w-0 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-3.5 py-3 sm:px-4">
+          <div className="min-w-0">
             <h2 className="text-sm font-semibold text-slate-900">
               Dependency Graph &amp; Layer Ownership
             </h2>
@@ -1086,11 +1181,11 @@ export function MeshAssemblerView({
                 : 'Shows which layer each active core/screen piece belongs to and how modules reference each other.'}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setShowMobileSvgGraph((v) => !v)}
-              className="md:hidden inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="md:hidden flex-1 sm:flex-none inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               {showMobileSvgGraph ? 'Stacked Map' : 'Graph Canvas'}
             </button>
@@ -1103,7 +1198,7 @@ export function MeshAssemblerView({
                   setLinkSourceId(selectedPiece.id);
                 }
               }}
-              className={`inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`flex-1 sm:flex-none inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 linkSourceId
                   ? 'border-blue-600 bg-blue-50 text-blue-800'
                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'

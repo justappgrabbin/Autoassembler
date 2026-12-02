@@ -9,6 +9,7 @@ import {
   FolderOpen,
   Layers,
   RefreshCw,
+  RotateCcw,
   Search,
   Upload,
 } from 'lucide-react';
@@ -55,6 +56,7 @@ interface DriveLocatorViewProps {
   onUploadLocalFiles: (files: FileList) => void;
   onLoadReferenceTemplate: () => void;
   onGoToAssembler: () => void;
+  onOpenClearModal: () => void;
   assembledCount: number;
 }
 
@@ -114,6 +116,7 @@ export function DriveLocatorView({
   onUploadLocalFiles,
   onLoadReferenceTemplate,
   onGoToAssembler,
+  onOpenClearModal,
   assembledCount,
 }: DriveLocatorViewProps) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -187,7 +190,7 @@ export function DriveLocatorView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
+        <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5 shrink-0">
           <input
             ref={localFileInputRef}
             type="file"
@@ -204,38 +207,48 @@ export function DriveLocatorView({
           <button
             type="button"
             onClick={() => localFileInputRef.current?.click()}
-            className="inline-flex min-h-[42px] md:min-h-0 items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="inline-flex w-full sm:w-auto min-h-[44px] md:min-h-0 items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Upload className="h-4 w-4 text-slate-500" />
             Import Local Files / .zip
           </button>
           {assembledCount > 0 && (
-            <button
-              type="button"
-              onClick={onGoToAssembler}
-              className="inline-flex min-h-[42px] md:min-h-0 items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
-            >
-              <Layers className="h-4 w-4" />
-              Open Assembler ({assembledCount})
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onOpenClearModal}
+                className="inline-flex w-full sm:w-auto min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-3.5 py-2 text-sm font-medium text-red-700 hover:bg-red-100 whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="h-4 w-4" />
+                Restart Project
+              </button>
+              <button
+                type="button"
+                onClick={onGoToAssembler}
+                className="inline-flex w-full sm:w-auto min-h-[44px] md:min-h-0 items-center justify-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0"
+              >
+                <Layers className="h-4 w-4" />
+                Open Assembler ({assembledCount})
+              </button>
+            </>
           )}
         </div>
       </div>
 
       {/* Generalized Project Profile & Keyword Config Bar */}
-      <section className="rounded-lg border border-slate-200 bg-white p-4">
+      <section className="rounded-lg border border-slate-200 bg-white p-3.5 sm:p-4 overflow-hidden">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
             <span className="text-xs font-medium text-slate-500 whitespace-nowrap">
               Project Preset:
             </span>
-            <div className="inline-flex flex-wrap rounded-md bg-slate-100 p-1 gap-1">
+            <div className="flex w-full sm:w-auto overflow-x-auto rounded-md bg-slate-100 p-1 gap-1">
               {profiles.map((prof) => (
                 <button
                   key={prof.id}
                   type="button"
                   onClick={() => onSelectProfile(prof.id)}
-                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`min-h-[40px] sm:min-h-0 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     activeProfile.id === prof.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -252,7 +265,7 @@ export function DriveLocatorView({
               e.preventDefault();
               onApplyCustomKeywords();
             }}
-            className="flex flex-1 lg:max-w-md items-center gap-2"
+            className="flex flex-col sm:flex-row flex-1 lg:max-w-md items-stretch sm:items-center gap-2"
           >
             <label htmlFor="profile-keywords-input" className="sr-only">
               Auto-locate keywords
@@ -263,11 +276,11 @@ export function DriveLocatorView({
               value={customKeywordsText}
               onChange={(e) => onCustomKeywordsTextChange(e.target.value)}
               placeholder="Keywords: automaton, mesh, automind..."
-              className="min-w-0 flex-1 min-h-[38px] rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              className="min-w-0 flex-1 min-h-[44px] sm:min-h-[38px] rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-base sm:text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
             <button
               type="submit"
-              className="min-h-[38px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="min-h-[44px] sm:min-h-[38px] rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
             >
               Scan Keywords
             </button>
@@ -277,8 +290,8 @@ export function DriveLocatorView({
 
       {/* Google Drive Auth Gate if not connected */}
       {!isAuthenticated ? (
-        <section className="rounded-lg border border-slate-200 bg-white p-8">
-          <div className="grid gap-8 lg:grid-cols-12 lg:items-center">
+        <section className="rounded-lg border border-slate-200 bg-white p-5 sm:p-8">
+          <div className="grid gap-6 sm:gap-8 lg:grid-cols-12 lg:items-center">
             <div className="lg:col-span-7 space-y-3">
               <h2 className="text-lg font-semibold text-slate-900">
                 Connect Google Drive to locate your project pieces
@@ -290,7 +303,7 @@ export function DriveLocatorView({
                 <span className="font-mono text-slate-900">automind</span>. Google Docs, Sheets,
                 JSON configs, and source files are exported directly into the Mesh Assembler.
               </p>
-              <div className="pt-2 flex flex-wrap items-center gap-3">
+              <div className="pt-2 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3">
                 <GoogleSignInButton
                   onClick={onSignIn}
                   disabled={isLoggingIn}
@@ -299,7 +312,7 @@ export function DriveLocatorView({
                 <button
                   type="button"
                   onClick={onLoadReferenceTemplate}
-                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  className="min-h-[44px] rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
                 >
                   Load Reference Template
                 </button>
@@ -333,16 +346,16 @@ export function DriveLocatorView({
           </div>
         </section>
       ) : (
-        <section className="rounded-lg border border-slate-200 bg-white">
+        <section className="rounded-lg border border-slate-200 bg-white overflow-hidden">
           {/* Toolbar */}
-          <div className="flex flex-col gap-3 border-b border-slate-200 p-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col gap-3 border-b border-slate-200 p-3.5 sm:p-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 min-w-0">
               {/* Segmented mode switch */}
-              <div className="inline-flex rounded-md bg-slate-100 p-1">
+              <div className="flex w-full sm:w-auto rounded-md bg-slate-100 p-1">
                 <button
                   type="button"
                   onClick={() => onModeChange('auto')}
-                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`flex-1 sm:flex-none min-h-[42px] md:min-h-0 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     locatorMode === 'auto'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -353,7 +366,7 @@ export function DriveLocatorView({
                 <button
                   type="button"
                   onClick={() => onModeChange('browse')}
-                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`flex-1 sm:flex-none min-h-[42px] md:min-h-0 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     locatorMode === 'browse'
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -364,13 +377,13 @@ export function DriveLocatorView({
               </div>
 
               {locatorMode === 'browse' && (
-                <div className="inline-flex rounded-md bg-slate-100 p-1">
+                <div className="flex w-full sm:w-auto max-w-full overflow-x-auto rounded-md bg-slate-100 p-1 gap-0.5">
                   {(['all', 'folders', 'archives', 'code', 'docs'] as const).map((f) => (
                     <button
                       key={f}
                       type="button"
                       onClick={() => onMimeFilterChange(f)}
-                      className={`rounded px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      className={`min-h-[40px] md:min-h-0 rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                         mimeFilter === f
                           ? 'bg-white text-slate-900 shadow-xs'
                           : 'text-slate-600 hover:text-slate-900'
@@ -401,18 +414,18 @@ export function DriveLocatorView({
                   className="flex w-full sm:w-auto items-center gap-2"
                 >
                   <div className="relative flex-1 sm:flex-none">
-                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
                       value={searchText}
                       onChange={(e) => onSearchTextChange(e.target.value)}
                       placeholder="Search Drive files..."
-                      className="w-full sm:w-56 min-h-[40px] md:min-h-0 rounded-md border border-slate-300 bg-white py-1.5 pl-8 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+                      className="w-full sm:w-56 min-h-[44px] md:min-h-0 rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
                     />
                   </div>
                   <button
                     type="submit"
-                    className="min-h-[40px] md:min-h-0 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+                    className="min-h-[44px] md:min-h-0 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
                   >
                     Search
                   </button>
@@ -423,7 +436,7 @@ export function DriveLocatorView({
                 type="button"
                 onClick={onRefresh}
                 disabled={loading}
-                className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
+                className="flex-1 sm:flex-none inline-flex min-h-[44px] md:min-h-0 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
                 Refresh
@@ -433,7 +446,7 @@ export function DriveLocatorView({
                 type="button"
                 onClick={handleImportSelected}
                 disabled={selectedItems.length === 0 || isImporting}
-                className="min-h-[40px] md:min-h-0 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 disabled:bg-slate-200 disabled:text-slate-500 whitespace-nowrap shrink-0"
+                className="flex-1 sm:flex-none min-h-[44px] md:min-h-0 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:bg-slate-200 disabled:text-slate-500 whitespace-nowrap shrink-0"
               >
                 {isImporting
                   ? 'Importing...'
@@ -446,21 +459,21 @@ export function DriveLocatorView({
 
           {/* Folder breadcrumb when browsing inside folders */}
           {locatorMode === 'browse' && folderPath.length > 0 && (
-            <div className="flex items-center gap-1.5 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600">
+            <div className="flex flex-wrap items-center gap-1.5 overflow-x-auto border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600">
               <button
                 type="button"
                 onClick={() => onNavigateBreadcrumb(-1)}
-                className="font-medium text-slate-700 hover:text-blue-700"
+                className="min-h-[36px] px-1 font-medium text-slate-700 hover:text-blue-700 whitespace-nowrap"
               >
                 My Drive
               </button>
               {folderPath.map((crumb, idx) => (
                 <span key={crumb.id} className="inline-flex items-center gap-1.5">
-                  <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                   <button
                     type="button"
                     onClick={() => onNavigateBreadcrumb(idx)}
-                    className={`hover:text-blue-700 ${
+                    className={`min-h-[36px] px-1 hover:text-blue-700 whitespace-nowrap ${
                       idx === folderPath.length - 1 ? 'font-semibold text-slate-900' : ''
                     }`}
                   >
@@ -542,7 +555,7 @@ export function DriveLocatorView({
                           aria-label={`Select ${file.name}`}
                           checked={isChecked}
                           onChange={() => toggleSelect(file.id)}
-                          className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 shrink-0"
+                          className="mt-0.5 h-5 w-5 rounded border-slate-300 text-blue-700 focus:ring-blue-600 shrink-0"
                         />
                       )}
                       <div className="min-w-0 flex-1">
@@ -574,7 +587,7 @@ export function DriveLocatorView({
                           <button
                             type="button"
                             onClick={() => onOpenFolder({ id: file.id, name: file.name })}
-                            className="flex-1 min-h-[42px] rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+                            className="flex-1 min-h-[44px] rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700"
                           >
                             Open Folder
                           </button>
@@ -582,13 +595,13 @@ export function DriveLocatorView({
                             type="button"
                             disabled={isImporting}
                             onClick={() => onImportFolderContents(file)}
-                            className="flex-1 min-h-[42px] rounded-md bg-blue-700 px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
+                            className="flex-1 min-h-[44px] rounded-md bg-blue-700 px-3 py-2 text-xs font-medium text-white disabled:opacity-50"
                           >
                             Import Folder
                           </button>
                         </>
                       ) : isImported ? (
-                        <span className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-medium text-teal-700">
+                        <span className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-teal-700">
                           <Check className="h-4 w-4" />
                           {isZip ? 'ZIP Extracted' : 'In Assembler'}
                         </span>
@@ -597,7 +610,7 @@ export function DriveLocatorView({
                           type="button"
                           disabled={isImporting}
                           onClick={() => onImportFiles([file])}
-                          className={`w-full min-h-[42px] rounded-md px-3 py-2 text-xs font-medium text-white disabled:opacity-50 ${
+                          className={`w-full min-h-[44px] rounded-md px-3 py-2 text-xs font-medium text-white disabled:opacity-50 ${
                             isZip ? 'bg-violet-700 hover:bg-violet-800' : 'bg-blue-700 hover:bg-blue-800'
                           }`}
                         >

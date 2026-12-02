@@ -7,10 +7,13 @@
 }
 
 @layer base {
-  html {
+  html,
+  body {
     font-family: var(--font-sans);
     color: #0f172a;
     background-color: #f8fafc;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
 
   h1, h2, h3, h4 {
@@ -21,6 +24,10 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* Official Google Sign-In Material Button Styling */
@@ -39,7 +46,8 @@
   font-family: var(--font-sans);
   font-size: 14px;
   font-weight: 500;
-  height: 40px;
+  min-height: 44px;
+  height: 44px;
   letter-spacing: 0.15px;
   outline: none;
   overflow: hidden;
