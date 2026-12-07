@@ -187,6 +187,163 @@ export interface SuggestedLayoutConfig {
   generatedAt: string;
 }
 
+export type ChangeRequestStatus = 'open' | 'in-progress' | 'done';
+export type ChangeRequestPriority = 'normal' | 'high';
+export type ChangeRequestMessageRole = 'requester' | 'assistant' | 'builder' | 'note';
+
+export type AiWorkspaceActionType =
+  | 'rename_app'
+  | 'create_page'
+  | 'update_piece'
+  | 'remove_piece'
+  | 'set_nav_style'
+  | 'reorder_nav'
+  | 'rename_nav_item'
+  | 'toggle_nav_visibility'
+  | 'set_home'
+  | 'add_screen_link'
+  | 'add_external_link';
+
+export interface AiWorkspaceAction {
+  type: AiWorkspaceActionType;
+  appName?: string;
+  title?: string;
+  fileName?: string;
+  description?: string;
+  code?: string;
+  pieceId?: string;
+  pieceName?: string;
+  navStyle?: LayoutNavStyle;
+  showBrandHeader?: boolean;
+  orderedTargets?: string[];
+  target?: string;
+  newLabel?: string;
+  visible?: boolean;
+  makeHome?: boolean;
+  addToNav?: boolean;
+  fromTarget?: string;
+  toTarget?: string;
+  label?: string;
+  externalUrl?: string;
+  summary?: string;
+}
+
+export interface ChangeRequestMessage {
+  id: string;
+  author: string;
+  role: ChangeRequestMessageRole;
+  body: string;
+  createdAt: string;
+  referencedPieceName?: string;
+  appliedChanges?: string[];
+}
+
+export interface ChangeRequestThread {
+  id: string;
+  title: string;
+  status: ChangeRequestStatus;
+  priority: ChangeRequestPriority;
+  targetPieceId?: string;
+  targetPieceName?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ChangeRequestMessage[];
+}
+
+export type SolverCapability =
+  | 'read'
+  | 'understand'
+  | 'diagnose'
+  | 'compose'
+  | 'execute'
+  | 'verify'
+  | 'correct'
+  | 'learn'
+  | 'deliver';
+
+export type SolverRunnerKind = 'auto' | 'compile' | 'test' | 'run';
+
+export interface SolverFile {
+  path: string;
+  content: string;
+  pieceId?: string;
+}
+
+export interface SolverDependencyInfo {
+  path: string;
+  lines: number;
+  bytes: number;
+  isTest: boolean;
+  language: 'typescript' | 'javascript' | 'json' | 'html' | 'css' | 'other';
+  imports: string[];
+  exports: string[];
+}
+
+export interface SolverExecutionResult {
+  runner: string;
+  commandLabel: string;
+  ok: boolean;
+  exitCode: number;
+  durationMs: number;
+  stdout: string;
+  stderr: string;
+  compileOk?: boolean;
+  testsPassed?: number;
+  testsFailed?: number;
+  testsTotal?: number;
+}
+
+export interface SolverFileDiff {
+  path: string;
+  action: 'modified' | 'created' | 'deleted';
+  before: string;
+  after: string;
+  linesAdded: number;
+  linesRemoved: number;
+}
+
+export interface LearnedSolution {
+  id: string;
+  title: string;
+  problemPattern: string;
+  errorSignature: string;
+  fixStrategy: string;
+  tags: string[];
+  verificationSummary: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  timesReused: number;
+}
+
+export interface SolverStepEvent {
+  id: string;
+  capability: SolverCapability;
+  status: 'running' | 'passed' | 'failed' | 'info';
+  iteration: number;
+  title: string;
+  detail: string;
+  timestamp: string;
+  execution?: SolverExecutionResult;
+  diffs?: SolverFileDiff[];
+  dependencies?: SolverDependencyInfo[];
+  reusedSolutionIds?: string[];
+  learnedSolution?: LearnedSolution;
+}
+
+export interface SolverRunSummary {
+  verified: boolean;
+  iterationsUsed: number;
+  maxIterations: number;
+  summary: string;
+  finalFiles: SolverFile[];
+  allDiffs: SolverFileDiff[];
+  finalVerification: SolverExecutionResult | null;
+  learnedSolution?: LearnedSolution;
+  reusedSolutionIds: string[];
+  completedAt: string;
+}
+
 export interface PersistedWorkspaceSnapshot {
   version: number;
   savedAt: string;
@@ -194,13 +351,14 @@ export interface PersistedWorkspaceSnapshot {
   appName: string;
   activeProfileId: string;
   customKeywordsText: string;
-  lastSection: 'locator' | 'assembler' | 'test' | 'quantizer' | 'artifacts';
+  lastSection: 'locator' | 'assembler' | 'solver' | 'test' | 'requests' | 'quantizer' | 'artifacts';
   pieces: MeshPiece[];
   skippedArchiveEntries: SkippedArchiveEntry[];
   customEdges: MeshEdge[];
   suggestedLayout: SuggestedLayoutConfig | null;
   uniformReport: UniformizationReport | null;
   quantOptions: QuantizationOptions;
+  changeRequests?: ChangeRequestThread[];
 }
 
 export interface SavedGalleryApp {

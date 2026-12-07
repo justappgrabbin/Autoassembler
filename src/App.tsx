@@ -8,7 +8,9 @@ import {
   LayoutGrid,
   LogOut,
   Menu,
+  MessageSquare,
   Play,
+  Terminal,
   X,
 } from 'lucide-react';
 import {
@@ -37,13 +39,21 @@ import {
   clearWorkspaceSnapshot,
   deleteGalleryApp,
   deleteGalleryAppsBatch,
+  deleteLearnedSolution,
   listGalleryApps,
+  listLearnedSolutions,
   loadWorkspaceSnapshot,
+  recordLearnedSolutionReuse,
   saveGalleryApp,
+  saveLearnedSolution,
   saveWorkspaceSnapshot,
 } from './utils/workspacePersistence';
 import type {
+  AiWorkspaceAction,
+  ChangeRequestThread,
   DriveFileItem,
+  LayoutNavItem,
+  LearnedSolution,
   MeshEdge,
   MeshLayer,
   MeshPiece,
@@ -53,6 +63,7 @@ import type {
   QuantizationOptions,
   SavedGalleryApp,
   SkippedArchiveEntry,
+  SolverFile,
   SuggestedLayoutConfig,
   UniformizationReport,
 } from './types/automind';
@@ -73,8 +84,17 @@ import { ExecutableTestView } from './components/ExecutableTestView';
 import { AppQuantizerView } from './components/AppQuantizerView';
 import { SavedArtifactsView } from './components/SavedArtifactsView';
 import { SaveClearModal } from './components/SaveClearModal';
+import { ChangeRequestsView } from './components/ChangeRequestsView';
+import { AssignmentEngineView } from './components/AssignmentEngineView';
 
-type ActiveSection = 'locator' | 'assembler' | 'test' | 'quantizer' | 'artifacts';
+type ActiveSection =
+  | 'locator'
+  | 'assembler'
+  | 'solver'
+  | 'test'
+  | 'requests'
+  | 'quantizer'
+  | 'artifacts';
 
 interface FolderCrumb {
   id: string;
@@ -84,7 +104,9 @@ interface FolderCrumb {
 const SECTION_LABELS: Record<ActiveSection, string> = {
   locator: 'Drive Locator',
   assembler: 'Mesh Assembler',
+  solver: 'Assignment Engine',
   test: 'Test Runner',
+  requests: 'Change Requests',
   quantizer: 'App Quantizer',
   artifacts: 'Gallery & Saved',
 };
@@ -141,11 +163,49 @@ function sanitizePieces(rawPieces: unknown): MeshPiece[] {
   return layoutPiecesOnCanvas(clean);
 }
 
+function sanitizeChangeRequests(raw: unknown): ChangeRequestThread[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is ChangeRequestThread => Boolean(item && typeof item === 'object'))
+    .map((t, idx) => ({
+      id: typeof t.id === 'string' && t.id ? t.id : `req_${idx}`,
+      title: typeof t.title === 'string' && t.title ? t.title : 'Change Request',
+      status: t.status === 'in-progress' || t.status === 'done' ? t.status : 'open',
+      priority: t.priority === 'high' ? 'high' : 'normal',
+      targetPieceId: typeof t.targetPieceId === 'string' ? t.targetPieceId : undefined,
+      targetPieceName: typeof t.targetPieceName === 'string' ? t.targetPieceName : undefined,
+      createdBy: typeof t.createdBy === 'string' && t.createdBy ? t.createdBy : 'You',
+      createdAt: typeof t.createdAt === 'string' ? t.createdAt : new Date().toISOString(),
+      updatedAt: typeof t.updatedAt === 'string' ? t.updatedAt : new Date().toISOString(),
+      messages: Array.isArray(t.messages)
+        ? t.messages
+            .filter((m) => Boolean(m && typeof m === 'object' && typeof m.body === 'string'))
+            .map((m, mIdx) => ({
+              id: typeof m.id === 'string' && m.id ? m.id : `msg_${idx}_${mIdx}`,
+              author: typeof m.author === 'string' && m.author ? m.author : 'You',
+              role:
+                m.role === 'assistant' || m.role === 'builder' || m.role === 'note'
+                  ? m.role
+                  : 'requester',
+              body: m.body,
+              createdAt: typeof m.createdAt === 'string' ? m.createdAt : new Date().toISOString(),
+              referencedPieceName:
+                typeof m.referencedPieceName === 'string' ? m.referencedPieceName : undefined,
+              appliedChanges: Array.isArray(m.appliedChanges)
+                ? m.appliedChanges.filter((c): c is string => typeof c === 'string')
+                : undefined,
+            }))
+        : [],
+    }));
+}
+
 function isValidSection(val: unknown): val is ActiveSection {
   return (
     val === 'locator' ||
     val === 'assembler' ||
+    val === 'solver' ||
     val === 'test' ||
+    val === 'requests' ||
     val === 'quantizer' ||
     val === 'artifacts'
   );
@@ -188,6 +248,19 @@ export default function App() {
     useState<SuggestedLayoutConfig | null>(null);
   const [uniformReport, setUniformReport] = useState<UniformizationReport | null>(null);
   const [preUniformSnapshot, setPreUniformSnapshot] = useState<MeshPiece[] | null>(null);
+
+  // Change Requests Studio & AI undo state
+  const [changeRequests, setChangeRequests] = useState<ChangeRequestThread[]>([]);
+  const [lastAiUndoSnapshot, setLastAiUndoSnapshot] = useState<{
+    appName: string;
+    pieces: MeshPiece[];
+    customSuggestedLayout: SuggestedLayoutConfig | null;
+    customEdges: MeshEdge[];
+  } | null>(null);
+
+  // Assignment Engine Learned Memory & undo state
+  const [learnedSolutions, setLearnedSolutions] = useState<LearnedSolution[]>([]);
+  const [lastSolverUndoPieces, setLastSolverUndoPieces] = useState<MeshPiece[] | null>(null);
 
   // Local browser persistence & Gallery state (IndexedDB)
   const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
@@ -379,13 +452,14 @@ export default function App() {
     [customSuggestedLayout, pieces, assembledApp.edges]
   );
 
-  // Restore saved workspace & Gallery apps from IndexedDB on initial mount
+  // Restore saved workspace, Gallery apps & Learned Solutions from IndexedDB on initial mount
   useEffect(() => {
     let active = true;
-    Promise.all([loadWorkspaceSnapshot(), listGalleryApps()])
-      .then(([snapshot, savedGallery]) => {
+    Promise.all([loadWorkspaceSnapshot(), listGalleryApps(), listLearnedSolutions()])
+      .then(([snapshot, savedGallery, savedLearned]) => {
         if (!active) return;
         setGalleryApps(savedGallery);
+        setLearnedSolutions(savedLearned);
         if (snapshot) {
           const safePieces = sanitizePieces(snapshot.pieces);
           setAppName(snapshot.appName || 'AutoMind');
@@ -399,6 +473,7 @@ export default function App() {
           setCustomEdges(Array.isArray(snapshot.customEdges) ? snapshot.customEdges : []);
           setCustomSuggestedLayout(snapshot.suggestedLayout ?? null);
           setUniformReport(snapshot.uniformReport ?? null);
+          setChangeRequests(sanitizeChangeRequests(snapshot.changeRequests));
           if (snapshot.quantOptions) setQuantOptions(snapshot.quantOptions);
           if (snapshot.savedAt) setLastSavedAt(snapshot.savedAt);
           if (safePieces.length > 0) {
@@ -413,6 +488,8 @@ export default function App() {
                 safePieces.length === 1 ? '' : 's'
               }).`
             );
+          } else if (Array.isArray(snapshot.changeRequests) && snapshot.changeRequests.length > 0) {
+            if (snapshot.lastSection === 'requests') setSection('requests');
           }
         }
       })
@@ -447,6 +524,7 @@ export default function App() {
         suggestedLayout: customSuggestedLayout,
         uniformReport,
         quantOptions,
+        changeRequests,
       };
       saveWorkspaceSnapshot(snapshot)
         .then(() => setLastSavedAt(savedAt))
@@ -469,6 +547,7 @@ export default function App() {
     customSuggestedLayout,
     uniformReport,
     quantOptions,
+    changeRequests,
   ]);
 
   const handleImportDriveFiles = async (items: DriveFileItem[]) => {
@@ -607,7 +686,7 @@ export default function App() {
     }
   };
 
-  const handleUploadLocalFiles = async (fileList: FileList) => {
+  const handleUploadLocalFiles = async (fileList: FileList, stayOnCurrentPage = false) => {
     const loaded: MeshPiece[] = [];
     const newSkippedEntries: SkippedArchiveEntry[] = [];
     let totalSkipped = 0;
@@ -658,7 +737,9 @@ export default function App() {
       if (loaded.length > 0) {
         const metaCount = loaded.filter((p) => p.role === 'metadata').length;
         setPieces((prev) => layoutPiecesOnCanvas([...prev, ...loaded]));
-        setSection('assembler');
+        if (!stayOnCurrentPage) {
+          setSection('assembler');
+        }
         const metaNote =
           metaCount > 0 ? ` (${metaCount} assumed metadata separated)` : '';
         const skipNote =
@@ -937,6 +1018,343 @@ export default function ${componentName}() {
     showNotice(`Created "${cleanTitle}" and linked it into front navigation.`);
   };
 
+  // Apply structured AI actions returned from POST /api/requests/chat live onto the workspace
+  const handleApplyAiActions = (actions: AiWorkspaceAction[]): string[] => {
+    if (!Array.isArray(actions) || actions.length === 0) return [];
+
+    // Save Undo snapshot before mutating
+    setLastAiUndoSnapshot({
+      appName,
+      pieces,
+      customSuggestedLayout,
+      customEdges,
+    });
+
+    let nextAppName = appName;
+    let nextPieces = pieces.map((p) => ({ ...p }));
+    let nextEdges = customEdges.map((e) => ({ ...e }));
+    let nextLayout: SuggestedLayoutConfig = {
+      ...suggestedLayout,
+      isCustomized: true,
+      navItems: suggestedLayout.navItems.map((n) => ({ ...n })),
+      screenLinks: suggestedLayout.screenLinks.map((l) => ({ ...l })),
+    };
+
+    const appliedSummaries: string[] = [];
+
+    const norm = (val?: string) => (val ?? '').trim().toLowerCase();
+
+    const findPieceByQuery = (pieceId?: string, pieceName?: string): MeshPiece | undefined => {
+      if (pieceId) {
+        const exact = nextPieces.find((p) => p.id === pieceId);
+        if (exact) return exact;
+      }
+      const q = norm(pieceName || pieceId);
+      if (!q) return undefined;
+      const byExactName = nextPieces.find((p) => norm(p.name) === q);
+      if (byExactName) return byExactName;
+      const byNav = nextLayout.navItems.find((n) => norm(n.label) === q || norm(n.id) === q);
+      if (byNav?.pieceId) {
+        const linked = nextPieces.find((p) => p.id === byNav.pieceId);
+        if (linked) return linked;
+      }
+      return nextPieces.find(
+        (p) => norm(p.name).includes(q) || norm(p.name.replace(/\.[^.]+$/, '')) === q
+      );
+    };
+
+    const findNavIndexByQuery = (query?: string): number => {
+      const q = norm(query);
+      if (!q) return -1;
+      let idx = nextLayout.navItems.findIndex(
+        (n) => norm(n.id) === q || norm(n.pieceId) === q || norm(n.label) === q
+      );
+      if (idx !== -1) return idx;
+      const piece = findPieceByQuery(query, query);
+      if (piece) {
+        idx = nextLayout.navItems.findIndex((n) => n.pieceId === piece.id);
+        if (idx !== -1) return idx;
+      }
+      return nextLayout.navItems.findIndex(
+        (n) => norm(n.label).includes(q) || q.includes(norm(n.label))
+      );
+    };
+
+    for (let i = 0; i < actions.length; i++) {
+      const action = actions[i];
+      if (!action || typeof action.type !== 'string') continue;
+
+      switch (action.type) {
+        case 'rename_app': {
+          const clean = (action.appName || '').trim();
+          if (clean) {
+            nextAppName = clean;
+            appliedSummaries.push(action.summary || `Renamed app to "${clean}"`);
+          }
+          break;
+        }
+
+        case 'create_page': {
+          const cleanTitle = (action.title || 'New Page').trim();
+          const safeBase =
+            cleanTitle
+              .replace(/[^a-zA-Z0-9]+/g, ' ')
+              .trim()
+              .split(/\s+/)
+              .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+              .join('') || 'CustomPage';
+          const rawFileName = (action.fileName || `${safeBase}Screen.tsx`).trim();
+          const fileName = /\.(tsx|jsx|html|ts|js)$/i.test(rawFileName)
+            ? rawFileName
+            : `${rawFileName}.tsx`;
+          const code =
+            typeof action.code === 'string' && action.code.trim().length > 20
+              ? action.code
+              : `import React from 'react';\n\nexport default function ${safeBase}Screen() {\n  return (\n    <div className="min-h-screen bg-slate-50 p-6 text-slate-900">\n      <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-6 space-y-2">\n        <h1 className="text-xl font-semibold">${cleanTitle.replace(/</g, '&lt;')}</h1>\n        <p className="text-sm text-slate-600">${(action.description || 'Created from your change request.').replace(/</g, '&lt;')}</p>\n      </div>\n    </div>\n  );\n}\n`;
+
+          const newPiece = createMeshPiece(
+            {
+              id: `req_screen_${Date.now()}_${i}`,
+              name: fileName,
+              mimeType: fileName.endsWith('.html') ? 'text/html' : 'text/typescript',
+              size: new TextEncoder().encode(code).length,
+              modifiedTime: new Date().toISOString(),
+              source: 'local',
+              matchReason: 'Created from Change Request',
+            },
+            code,
+            nextPieces.length
+          );
+          newPiece.layer = 'interface-ui';
+          newPiece.role = 'screen';
+          newPiece.included = true;
+          nextPieces.push(newPiece);
+
+          const shouldAddToNav = action.addToNav !== false;
+          const makeHome = Boolean(action.makeHome) || nextLayout.navItems.length === 0;
+          if (makeHome) {
+            nextLayout.navItems = nextLayout.navItems.map((n) => ({ ...n, isHome: false }));
+          }
+          nextLayout.navItems.push({
+            id: `nav_${newPiece.id}`,
+            pieceId: newPiece.id,
+            label: cleanTitle,
+            visibleInNav: shouldAddToNav,
+            isHome: makeHome,
+            autoAddedLink: false,
+            description: action.description || 'Added via Change Request',
+          });
+          appliedSummaries.push(
+            action.summary || `Created page "${cleanTitle}" (${fileName})`
+          );
+          break;
+        }
+
+        case 'update_piece': {
+          const targetPiece = findPieceByQuery(action.pieceId, action.pieceName);
+          if (targetPiece && typeof action.code === 'string' && action.code.trim().length > 0) {
+            const { arrays, floats } = countNumericArrays(action.code);
+            targetPiece.content = action.code;
+            targetPiece.extractedSymbols = extractSymbols(targetPiece.name, action.code);
+            targetPiece.numericArraysCount = arrays;
+            targetPiece.floatCount = floats;
+            targetPiece.byteSize = new TextEncoder().encode(action.code).length;
+            targetPiece.included = true;
+            appliedSummaries.push(
+              action.summary || `Updated "${targetPiece.name}"`
+            );
+          }
+          break;
+        }
+
+        case 'remove_piece': {
+          const targetPiece = findPieceByQuery(action.pieceId, action.pieceName || action.target);
+          if (targetPiece) {
+            nextPieces = nextPieces.filter((p) => p.id !== targetPiece.id);
+            nextEdges = nextEdges.filter(
+              (e) => e.fromId !== targetPiece.id && e.toId !== targetPiece.id
+            );
+            nextLayout.navItems = nextLayout.navItems.filter((n) => n.pieceId !== targetPiece.id);
+            nextLayout.screenLinks = nextLayout.screenLinks.filter(
+              (l) => l.fromPieceId !== targetPiece.id && l.targetPieceId !== targetPiece.id
+            );
+            if (nextLayout.navItems.length > 0 && !nextLayout.navItems.some((n) => n.isHome)) {
+              nextLayout.navItems[0].isHome = true;
+            }
+            appliedSummaries.push(
+              action.summary || `Removed "${targetPiece.name}"`
+            );
+          }
+          break;
+        }
+
+        case 'set_nav_style': {
+          if (
+            action.navStyle === 'top-bar' ||
+            action.navStyle === 'side-menu' ||
+            action.navStyle === 'bottom-tabs'
+          ) {
+            nextLayout.navStyle = action.navStyle;
+            if (typeof action.showBrandHeader === 'boolean') {
+              nextLayout.showBrandHeader = action.showBrandHeader;
+            }
+            appliedSummaries.push(
+              action.summary || `Switched navigation layout to ${action.navStyle}`
+            );
+          }
+          break;
+        }
+
+        case 'reorder_nav': {
+          if (Array.isArray(action.orderedTargets) && action.orderedTargets.length > 0) {
+            const usedIds = new Set<string>();
+            const reordered: LayoutNavItem[] = [];
+            for (const q of action.orderedTargets) {
+              const idx = findNavIndexByQuery(q);
+              if (idx !== -1) {
+                const found = nextLayout.navItems[idx];
+                if (!usedIds.has(found.id)) {
+                  reordered.push(found);
+                  usedIds.add(found.id);
+                }
+              }
+            }
+            for (const item of nextLayout.navItems) {
+              if (!usedIds.has(item.id)) {
+                reordered.push(item);
+              }
+            }
+            nextLayout.navItems = reordered;
+            appliedSummaries.push(
+              action.summary ||
+                `Reordered navigation: ${reordered.map((n) => n.label).join(' → ')}`
+            );
+          }
+          break;
+        }
+
+        case 'rename_nav_item': {
+          const idx = findNavIndexByQuery(action.target);
+          const cleanLabel = (action.newLabel || '').trim();
+          if (idx !== -1 && cleanLabel) {
+            const oldLabel = nextLayout.navItems[idx].label;
+            nextLayout.navItems[idx] = { ...nextLayout.navItems[idx], label: cleanLabel };
+            appliedSummaries.push(
+              action.summary || `Renamed "${oldLabel}" to "${cleanLabel}"`
+            );
+          }
+          break;
+        }
+
+        case 'toggle_nav_visibility': {
+          const idx = findNavIndexByQuery(action.target);
+          if (idx !== -1 && typeof action.visible === 'boolean') {
+            nextLayout.navItems[idx] = {
+              ...nextLayout.navItems[idx],
+              visibleInNav: action.visible,
+            };
+            appliedSummaries.push(
+              action.summary ||
+                `${action.visible ? 'Shown' : 'Hidden'} "${nextLayout.navItems[idx].label}" in navigation`
+            );
+          }
+          break;
+        }
+
+        case 'set_home': {
+          const idx = findNavIndexByQuery(action.target);
+          if (idx !== -1) {
+            nextLayout.navItems = nextLayout.navItems.map((n, itemIdx) => ({
+              ...n,
+              isHome: itemIdx === idx,
+            }));
+            appliedSummaries.push(
+              action.summary || `Set "${nextLayout.navItems[idx].label}" as the starting home screen`
+            );
+          }
+          break;
+        }
+
+        case 'add_screen_link': {
+          const fromPiece = findPieceByQuery(action.fromTarget, action.fromTarget);
+          const toPiece = findPieceByQuery(action.toTarget, action.toTarget);
+          if (fromPiece && toPiece && fromPiece.id !== toPiece.id) {
+            const linkLabel = (action.label || `Open ${toPiece.name.replace(/\.[^.]+$/, '')}`).trim();
+            nextLayout.screenLinks.push({
+              id: `link_${Date.now()}_${i}`,
+              fromPieceId: fromPiece.id,
+              targetPieceId: toPiece.id,
+              label: linkLabel,
+              autoGenerated: false,
+            });
+            appliedSummaries.push(
+              action.summary || `Linked "${fromPiece.name}" → "${toPiece.name}" (${linkLabel})`
+            );
+          }
+          break;
+        }
+
+        case 'add_external_link': {
+          const url = (action.externalUrl || '').trim();
+          const linkLabel = (action.label || 'External Link').trim();
+          if (url && /^https?:\/\//i.test(url)) {
+            const fromPiece = action.fromTarget
+              ? findPieceByQuery(action.fromTarget, action.fromTarget)
+              : undefined;
+            if (fromPiece) {
+              nextLayout.screenLinks.push({
+                id: `ext_link_${Date.now()}_${i}`,
+                fromPieceId: fromPiece.id,
+                externalUrl: url,
+                label: linkLabel,
+                autoGenerated: false,
+              });
+              appliedSummaries.push(
+                action.summary || `Added link "${linkLabel}" on "${fromPiece.name}"`
+              );
+            } else {
+              nextLayout.navItems.push({
+                id: `nav_ext_${Date.now()}_${i}`,
+                label: linkLabel,
+                externalUrl: url,
+                visibleInNav: true,
+                isHome: false,
+                autoAddedLink: false,
+                description: url,
+              });
+              appliedSummaries.push(
+                action.summary || `Added external nav link "${linkLabel}"`
+              );
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    if (appliedSummaries.length > 0) {
+      setAppName(nextAppName);
+      setPieces(layoutPiecesOnCanvas(nextPieces));
+      setCustomEdges(nextEdges);
+      setCustomSuggestedLayout(nextLayout);
+      showNotice(
+        `Applied ${appliedSummaries.length} change${appliedSummaries.length === 1 ? '' : 's'} to ${nextAppName}.`
+      );
+    }
+
+    return appliedSummaries;
+  };
+
+  const handleUndoLastAiChange = () => {
+    if (!lastAiUndoSnapshot) return;
+    setAppName(lastAiUndoSnapshot.appName);
+    setPieces(lastAiUndoSnapshot.pieces);
+    setCustomSuggestedLayout(lastAiUndoSnapshot.customSuggestedLayout);
+    setCustomEdges(lastAiUndoSnapshot.customEdges);
+    setLastAiUndoSnapshot(null);
+    showNotice('Reverted the last requested change.');
+  };
+
   const activeGalleryApp = useMemo(
     () => galleryApps.find((g) => g.id === activeGalleryId) ?? null,
     [galleryApps, activeGalleryId]
@@ -956,6 +1374,7 @@ export default function ${componentName}() {
     suggestedLayout,
     uniformReport,
     quantOptions,
+    changeRequests,
   });
 
   const handleSaveToGallery = async (params: {
@@ -1013,6 +1432,8 @@ export default function ${componentName}() {
     setCustomSuggestedLayout(null);
     setUniformReport(null);
     setPreUniformSnapshot(null);
+    setChangeRequests([]);
+    setLastAiUndoSnapshot(null);
     setImportedArchiveIds(new Set());
     setActiveGalleryId(null);
     setLastSavedAt(null);
@@ -1039,6 +1460,8 @@ export default function ${componentName}() {
     setCustomEdges(snap?.customEdges ?? []);
     setCustomSuggestedLayout(snap?.suggestedLayout ?? null);
     setUniformReport(snap?.uniformReport ?? null);
+    setChangeRequests(sanitizeChangeRequests(snap?.changeRequests));
+    setLastAiUndoSnapshot(null);
     if (snap?.quantOptions) setQuantOptions(snap.quantOptions);
     setActiveGalleryId(app.id);
     setSection(goToSection);
@@ -1191,6 +1614,8 @@ export default function ${componentName}() {
       setCustomEdges(parsed.customEdges ?? []);
       setCustomSuggestedLayout(parsed.suggestedLayout ?? null);
       setUniformReport(parsed.uniformReport ?? null);
+      setChangeRequests(sanitizeChangeRequests(parsed.changeRequests));
+      setLastAiUndoSnapshot(null);
       if (parsed.quantOptions) setQuantOptions(parsed.quantOptions);
       setSection('assembler');
       showNotice(`Restored "${file.name}" (${safePieces.length} pieces) from Google Drive.`);
@@ -1227,6 +1652,7 @@ export default function ${componentName}() {
         suggestedLayout,
         uniformReport,
         quantOptions,
+        changeRequests,
       };
       const content = JSON.stringify(snapshot, null, 2);
       setPendingWrite({
@@ -1317,6 +1743,111 @@ export default function ${componentName}() {
     }
   };
 
+  // Learned Solutions & Verified Repair Delivery handlers
+  const handleSaveLearnedSolution = async (solution: LearnedSolution) => {
+    try {
+      await saveLearnedSolution(solution);
+      setLearnedSolutions((prev) => [solution, ...prev.filter((s) => s.id !== solution.id)]);
+    } catch {
+      // Non-fatal persistence failure
+    }
+  };
+
+  const handleRecordLearnedReuse = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    try {
+      await recordLearnedSolutionReuse(ids);
+      const now = new Date().toISOString();
+      const idSet = new Set(ids);
+      setLearnedSolutions((prev) =>
+        prev.map((s) =>
+          idSet.has(s.id)
+            ? { ...s, timesReused: (s.timesReused || 0) + 1, lastUsedAt: now }
+            : s
+        )
+      );
+    } catch {
+      // Non-fatal persistence failure
+    }
+  };
+
+  const handleDeleteLearnedSolution = async (id: string) => {
+    try {
+      await deleteLearnedSolution(id);
+      setLearnedSolutions((prev) => prev.filter((s) => s.id !== id));
+      showNotice('Removed learned solution from memory.');
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const handleApplyVerifiedFilesToWorkspace = (verifiedFiles: SolverFile[], summary: string) => {
+    setLastSolverUndoPieces(pieces);
+    setPieces((prev) => {
+      const updated = prev.map((p) => ({ ...p }));
+      for (const vf of verifiedFiles) {
+        const matchIdx = updated.findIndex(
+          (p) =>
+            (vf.pieceId && p.id === vf.pieceId) ||
+            p.normalizedPath === vf.path ||
+            p.name === vf.path
+        );
+        if (matchIdx !== -1) {
+          const existing = updated[matchIdx];
+          const { arrays, floats } = countNumericArrays(vf.content);
+          updated[matchIdx] = {
+            ...existing,
+            content: vf.content,
+            extractedSymbols: extractSymbols(existing.name, vf.content),
+            numericArraysCount: arrays,
+            floatCount: floats,
+            byteSize: new TextEncoder().encode(vf.content).length,
+            included: true,
+          };
+        } else {
+          const baseName = vf.path.split('/').pop() || vf.path;
+          const mimeType = baseName.endsWith('.json')
+            ? 'application/json'
+            : baseName.endsWith('.html')
+            ? 'text/html'
+            : baseName.endsWith('.ts') || baseName.endsWith('.tsx')
+            ? 'text/typescript'
+            : 'text/javascript';
+          const created = createMeshPiece(
+            {
+              id: `verified_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              name: baseName,
+              mimeType,
+              size: new TextEncoder().encode(vf.content).length,
+              modifiedTime: new Date().toISOString(),
+              source: 'local',
+              matchReason: 'Delivered by Assignment Engine',
+            },
+            vf.content,
+            updated.length
+          );
+          created.normalizedPath = vf.path;
+          created.included = true;
+          updated.push(created);
+        }
+      }
+      return layoutPiecesOnCanvas(updated);
+    });
+    showNotice(`Delivered verified files into workspace: ${summary}`);
+  };
+
+  const handleUndoSolverApply = () => {
+    if (!lastSolverUndoPieces) return;
+    setPieces(lastSolverUndoPieces);
+    setLastSolverUndoPieces(null);
+    showNotice('Reverted delivered files back to previous workspace state.');
+  };
+
+  const openRequestCount = useMemo(
+    () => changeRequests.filter((t) => t.status !== 'done').length,
+    [changeRequests]
+  );
+
   const navItems: Array<{
     id: ActiveSection;
     label: string;
@@ -1332,12 +1863,26 @@ export default function ${componentName}() {
       icon: Layers,
       count: pieces.length || undefined,
     },
+    {
+      id: 'solver',
+      label: 'Assignment Engine',
+      shortLabel: 'Solve',
+      icon: Terminal,
+      count: learnedSolutions.length || undefined,
+    },
     { id: 'test', label: 'Test Runner', shortLabel: 'Test', icon: Play },
-    { id: 'quantizer', label: 'App Quantizer', shortLabel: 'Quantize', icon: Cpu },
+    {
+      id: 'requests',
+      label: 'Change Requests',
+      shortLabel: 'Chat',
+      icon: MessageSquare,
+      count: openRequestCount || undefined,
+    },
+    { id: 'quantizer', label: 'App Quantizer', shortLabel: 'Quant', icon: Cpu },
     {
       id: 'artifacts',
       label: 'Gallery & Saved',
-      shortLabel: 'Gallery',
+      shortLabel: 'Saved',
       icon: LayoutGrid,
       count: galleryApps.length || undefined,
     },
@@ -1654,6 +2199,24 @@ export default function ${componentName}() {
             />
           )}
 
+          {section === 'solver' && (
+            <AssignmentEngineView
+              appName={appName}
+              pieces={pieces}
+              learnedSolutions={learnedSolutions}
+              isImporting={isImporting}
+              canUndoSolverApply={Boolean(lastSolverUndoPieces)}
+              onSaveLearnedSolution={handleSaveLearnedSolution}
+              onRecordLearnedReuse={handleRecordLearnedReuse}
+              onDeleteLearnedSolution={handleDeleteLearnedSolution}
+              onApplyVerifiedFilesToWorkspace={handleApplyVerifiedFilesToWorkspace}
+              onUndoSolverApply={handleUndoSolverApply}
+              onUploadLocalFiles={handleUploadLocalFiles}
+              onGoToAssembler={() => setSection('assembler')}
+              onGoToTestRunner={() => setSection('test')}
+            />
+          )}
+
           {section === 'test' && (
             <ExecutableTestView
               appName={appName}
@@ -1666,6 +2229,26 @@ export default function ${componentName}() {
               onGoToAssembler={() => setSection('assembler')}
               onGoToGallery={() => setSection('artifacts')}
               onLoadReferenceTemplate={handleLoadReferenceTemplate}
+            />
+          )}
+
+          {section === 'requests' && (
+            <ChangeRequestsView
+              appName={appName}
+              userDisplayName={user?.displayName || user?.email || 'You'}
+              pieces={pieces}
+              assembled={assembledApp}
+              suggestedLayout={suggestedLayout}
+              threads={changeRequests}
+              isImporting={isImporting}
+              importProgress={importProgress}
+              canUndoAiChange={Boolean(lastAiUndoSnapshot)}
+              onChangeThreads={setChangeRequests}
+              onApplyAiActions={handleApplyAiActions}
+              onUndoLastAiChange={handleUndoLastAiChange}
+              onUploadLocalFiles={handleUploadLocalFiles}
+              onGoToAssembler={() => setSection('assembler')}
+              onGoToTestRunner={() => setSection('test')}
             />
           )}
 
@@ -1719,7 +2302,7 @@ export default function ${componentName}() {
         aria-label="Mobile navigation"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md pb-safe lg:hidden"
       >
-        <div className="grid h-15 grid-cols-5">
+        <div className="flex h-15 overflow-x-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
@@ -1728,7 +2311,7 @@ export default function ${componentName}() {
                 key={item.id}
                 type="button"
                 onClick={() => setSection(item.id)}
-                className={`flex min-h-[48px] flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
+                className={`flex min-h-[48px] min-w-[56px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                   active ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
                 }`}
               >

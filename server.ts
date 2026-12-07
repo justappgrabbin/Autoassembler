@@ -1,0 +1,551 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { GoogleGenAI, Type } from '@google/genai';
+import {
+  createIsolatedSandbox,
+  inspectWorkspaceFiles,
+  verifySandboxWorkspace,
+} from './server/assignmentSandbox';
+import {
+  runAutonomousAssignment,
+  type SolverRunInput,
+} from './server/assignmentOrchestrator';
+import type { SolverFile, SolverRunnerKind } from './src/types/automind';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+interface PieceSummaryInput {
+  id: string;
+  name: string;
+  role: string;
+  layer: string;
+  included: boolean;
+  byteSize: number;
+  content?: string;
+}
+
+interface NavItemInput {
+  id: string;
+  pieceId?: string;
+  label: string;
+  visibleInNav: boolean;
+  isHome: boolean;
+  externalUrl?: string;
+}
+
+interface ScreenLinkInput {
+  id: string;
+  fromPieceId: string;
+  targetPieceId?: string;
+  externalUrl?: string;
+  label: string;
+}
+
+interface ChatMessageInput {
+  role: string;
+  author: string;
+  body: string;
+  appliedChanges?: string[];
+}
+
+interface RequestChatBody {
+  message: string;
+  threadTitle?: string;
+  targetPieceId?: string;
+  history?: ChatMessageInput[];
+  workspace: {
+    appName: string;
+    navStyle: string;
+    showBrandHeader: boolean;
+    navItems: NavItemInput[];
+    screenLinks: ScreenLinkInput[];
+    pieces: PieceSummaryInput[];
+  };
+}
+
+function formatWorkspaceContext(body: RequestChatBody): string {
+  const { workspace, targetPieceId } = body;
+  const pieces = Array.isArray(workspace?.pieces) ? workspace.pieces : [];
+  const navItems = Array.isArray(workspace?.navItems) ? workspace.navItems : [];
+  const screenLinks = Array.isArray(workspace?.screenLinks) ? workspace.screenLinks : [];
+
+  const pieceIndexLines = pieces.slice(0, 120).map((p) => {
+    const sizeKb = (Math.max(0, p.byteSize || 0) / 1024).toFixed(1);
+    return `- id="${p.id}" name="${p.name}" role=${p.role} layer=${p.layer} included=${p.included} size=${sizeKb}KB`;
+  });
+
+  const navLines = navItems.map(
+    (n, idx) =>
+      `${idx + 1}. navId="${n.id}" label="${n.label}" pieceId="${n.pieceId || ''}" visible=${n.visibleInNav} home=${n.isHome}${n.externalUrl ? ` url="${n.externalUrl}"` : ''}`
+  );
+
+  const linkLines = screenLinks.map(
+    (l) =>
+      `- "${l.label}": from="${l.fromPieceId}" -> ${l.targetPieceId ? `to="${l.targetPieceId}"` : `url="${l.externalUrl}"`}`
+  );
+
+  // Include file source excerpts for the targeted piece + screen pieces + relevant mentioned pieces (capped for prompt budget)
+  const lowerMsg = (body.message || '').toLowerCase();
+  const scoredPieces = pieces
+    .filter((p) => typeof p.content === 'string' && p.content.length > 0)
+    .map((p) => {
+      let score = 0;
+      if (targetPieceId && p.id === targetPieceId) score += 100;
+      const base = p.name.toLowerCase().replace(/\.[^.]+$/, '');
+      if (base.length >= 3 && lowerMsg.includes(base)) score += 60;
+      if (p.role === 'screen') score += 30;
+      if (p.included) score += 10;
+      return { piece: p, score };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const MAX_TOTAL_CODE_CHARS = 36000;
+  const MAX_PER_FILE_CHARS = 7000;
+  let usedChars = 0;
+  const codeExcerpts: string[] = [];
+
+  for (const { piece } of scoredPieces) {
+    if (usedChars >= MAX_TOTAL_CODE_CHARS) break;
+    const raw = piece.content || '';
+    const sliceLen = Math.min(raw.length, MAX_PER_FILE_CHARS, MAX_TOTAL_CODE_CHARS - usedChars);
+    if (sliceLen <= 0) break;
+    const excerpt = raw.slice(0, sliceLen);
+    const truncated = raw.length > sliceLen ? '\n/* ... truncated ... */' : '';
+    codeExcerpts.push(
+      `### FILE: ${piece.name} (id: ${piece.id}, role: ${piece.role}, layer: ${piece.layer})\n\`\`\`\n${excerpt}${truncated}\n\`\`\``
+    );
+    usedChars += sliceLen;
+  }
+
+  return [
+    `CURRENT APP NAME: ${workspace?.appName || 'AutoMind'}`,
+    `NAVIGATION STYLE: ${workspace?.navStyle || 'top-bar'} (showBrandHeader: ${workspace?.showBrandHeader !== false})`,
+    '',
+    'CURRENT NAVIGATION ORDER:',
+    navLines.length > 0 ? navLines.join('\n') : '(no navigation items yet)',
+    '',
+    'CURRENT SCREEN LINKS:',
+    linkLines.length > 0 ? linkLines.join('\n') : '(no custom screen links yet)',
+    '',
+    `PROJECT PIECES (${pieces.length} total):`,
+    pieceIndexLines.length > 0 ? pieceIndexLines.join('\n') : '(workspace currently has no uploaded files yet)',
+    '',
+    codeExcerpts.length > 0 ? 'RELEVANT FILE CONTENTS:\n' + codeExcerpts.join('\n\n') : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+const REQUEST_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    reply: {
+      type: Type.STRING,
+      description:
+        'A clear, friendly, plain-language response explaining what changes were made (or asking a short clarifying question if the user only asked a question without requesting an edit).',
+    },
+    actions: {
+      type: Type.ARRAY,
+      description:
+        'Concrete workspace modifications to apply immediately. Leave empty if the user is only asking a question or brainstorming.',
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          type: {
+            type: Type.STRING,
+            enum: [
+              'rename_app',
+              'create_page',
+              'update_piece',
+              'remove_piece',
+              'set_nav_style',
+              'reorder_nav',
+              'rename_nav_item',
+              'toggle_nav_visibility',
+              'set_home',
+              'add_screen_link',
+              'add_external_link',
+            ],
+          },
+          appName: {
+            type: Type.STRING,
+            description: 'For rename_app: the new application name.',
+          },
+          title: {
+            type: Type.STRING,
+            description: 'For create_page: human-readable page title (e.g. "Swarm Controls", "Settings").',
+          },
+          fileName: {
+            type: Type.STRING,
+            description: 'For create_page: clean React TSX filename like "SwarmControlsScreen.tsx".',
+          },
+          description: {
+            type: Type.STRING,
+            description: 'For create_page: one-line summary of the page.',
+          },
+          code: {
+            type: Type.STRING,
+            description:
+              'For create_page or update_piece: complete, working, self-contained React TSX component (export default function ...) using Tailwind CSS classes and React hooks, or valid JSON/HTML/JS if updating a non-TSX file. Never use placeholders or ellipsis.',
+          },
+          pieceId: {
+            type: Type.STRING,
+            description: 'For update_piece or remove_piece: exact id of the existing piece.',
+          },
+          pieceName: {
+            type: Type.STRING,
+            description: 'For update_piece or remove_piece: exact name of the existing piece.',
+          },
+          navStyle: {
+            type: Type.STRING,
+            enum: ['top-bar', 'side-menu', 'bottom-tabs'],
+            description: 'For set_nav_style: layout navigation style.',
+          },
+          showBrandHeader: {
+            type: Type.BOOLEAN,
+            description: 'For set_nav_style: whether to show the brand header bar.',
+          },
+          orderedTargets: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description:
+              'For reorder_nav: ordered list of nav item labels, piece names, or navIds from first to last.',
+          },
+          target: {
+            type: Type.STRING,
+            description:
+              'For rename_nav_item, toggle_nav_visibility, or set_home: existing nav item label, piece name, or navId.',
+          },
+          newLabel: {
+            type: Type.STRING,
+            description: 'For rename_nav_item: the updated label.',
+          },
+          visible: {
+            type: Type.BOOLEAN,
+            description: 'For toggle_nav_visibility: true to show in nav, false to hide.',
+          },
+          makeHome: {
+            type: Type.BOOLEAN,
+            description: 'For create_page: true if this new page should become the starting home screen.',
+          },
+          addToNav: {
+            type: Type.BOOLEAN,
+            description: 'For create_page: true to add this page to the app navigation bar (default true).',
+          },
+          fromTarget: {
+            type: Type.STRING,
+            description:
+              'For add_screen_link or add_external_link: source screen label, piece name, or pieceId.',
+          },
+          toTarget: {
+            type: Type.STRING,
+            description: 'For add_screen_link: destination screen label, piece name, or pieceId.',
+          },
+          label: {
+            type: Type.STRING,
+            description: 'For add_screen_link or add_external_link: visible button or nav link text.',
+          },
+          externalUrl: {
+            type: Type.STRING,
+            description: 'For add_external_link: full https:// URL.',
+          },
+          summary: {
+            type: Type.STRING,
+            description: 'Short plain-language description of what this single action changed.',
+          },
+        },
+        required: ['type'],
+      },
+    },
+  },
+  required: ['reply', 'actions'],
+};
+
+const SYSTEM_INSTRUCTION = `You are the AutoMind Studio Builder Assistant.
+Users upload their project files, ZIP archives, JSON data, or swarm apps and describe changes they want in everyday plain words — such as adding a brand-new page by describing it, moving screens around in the navigation, switching navigation layout (top bar, side menu, bottom tabs), renaming pages, adding front-end links between screens, editing existing screen code/copy/layout, or removing unwanted pieces.
+
+Rules for generating workspace actions:
+1. Translate the user's plain-language request into concrete actions inside the "actions" array so the app updates immediately.
+2. When using "create_page":
+   - Generate a complete, visually clean, interactive, mobile-friendly React TSX component using standard React hooks (import React, { useState, useMemo } from 'react';) and Tailwind CSS utility classes.
+   - Do NOT import third-party packages other than 'react' (icons can be clean inline SVGs or simple text/symbols so the in-browser Sucrase compiler renders them reliably with zero missing dependencies).
+   - Export the component as "export default function <ComponentName>() { ... }".
+   - If the user uploaded JSON or swarm/data files in the project, reflect their real domain/concepts in the new page.
+3. When using "update_piece":
+   - Match the existing pieceId and pieceName from the project list.
+   - Return the complete updated file content (never truncate with "// rest of file...").
+   - If updating a TSX screen, keep it self-contained with only 'react' imports so it renders cleanly in the live preview.
+4. When moving things around ("move X first", "put Settings at the end", "switch to bottom tabs"):
+   - Use "reorder_nav" with all relevant nav item labels/IDs in the requested order, and/or "set_nav_style", and/or "set_home".
+5. When the user wants to connect pages ("link Home to Swarm Monitor", "add a button to open Settings"):
+   - Use "add_screen_link" (and if appropriate, also update the screen's JSX).
+6. Keep your "reply" concise, helpful, and easy to read (2-4 sentences). Confirm what you changed and suggest what they can preview or tweak next.`;
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '50mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.post('/api/requests/chat', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      res.status(500).json({
+        error:
+          'GEMINI_API_KEY is not configured on the server. Add your Gemini API key in Secrets and try again.',
+      });
+      return;
+    }
+
+    const body = req.body as RequestChatBody;
+    if (!body || typeof body.message !== 'string' || !body.message.trim()) {
+      res.status(400).json({ error: 'Please enter a message describing the change you want.' });
+      return;
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const workspaceContext = formatWorkspaceContext(body);
+      const historyLines = Array.isArray(body.history)
+        ? body.history
+            .slice(-10)
+            .map((m) => {
+              const changes =
+                Array.isArray(m.appliedChanges) && m.appliedChanges.length > 0
+                  ? ` [Applied: ${m.appliedChanges.join('; ')}]`
+                  : '';
+              return `${m.role.toUpperCase()} (${m.author}): ${m.body}${changes}`;
+            })
+            .join('\n')
+        : '';
+
+      const prompt = [
+        workspaceContext,
+        historyLines ? `\nRECENT CONVERSATION IN THIS THREAD (${body.threadTitle || 'Change Request'}):\n${historyLines}` : '',
+        `\nUSER REQUEST:\n${body.message.trim()}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseSchema: REQUEST_RESPONSE_SCHEMA,
+        },
+      });
+
+      const rawText = response.text;
+      if (!rawText) {
+        res.status(502).json({
+          error: 'The assistant returned an empty response. Please try rephrasing your request.',
+        });
+        return;
+      }
+
+      let parsed: { reply?: string; actions?: unknown[] };
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        // Fallback if model wrapped JSON in markdown fences
+        const cleaned = rawText
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        parsed = JSON.parse(cleaned);
+      }
+
+      res.json({
+        reply:
+          typeof parsed.reply === 'string' && parsed.reply.trim()
+            ? parsed.reply.trim()
+            : 'I processed your request.',
+        actions: Array.isArray(parsed.actions) ? parsed.actions : [],
+      });
+    } catch (err: unknown) {
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: number }).status)
+          : 500;
+      const message =
+        err instanceof Error ? err.message : 'Unable to process your change request right now.';
+
+      if (status === 429) {
+        res.status(429).json({
+          error: 'Rate limit reached on Gemini API. Wait a few seconds and send your request again.',
+        });
+        return;
+      }
+      if (status === 403) {
+        res.status(403).json({
+          error: 'Gemini API access was denied (403). Check your GEMINI_API_KEY permissions.',
+        });
+        return;
+      }
+      res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
+    }
+  });
+
+  // Real sandboxed Compile / Test / Script Execution endpoint (no AI call required)
+  app.post('/api/solver/execute', async (req, res) => {
+    const body = req.body as {
+      files?: SolverFile[];
+      mode?: SolverRunnerKind;
+      targetFile?: string;
+    };
+
+    if (!body || !Array.isArray(body.files) || body.files.length === 0) {
+      res.status(400).json({ error: 'Provide at least one workspace file to inspect or execute.' });
+      return;
+    }
+
+    const allowedModes = new Set<SolverRunnerKind>(['auto', 'compile', 'test', 'run']);
+    const mode: SolverRunnerKind =
+      body.mode && allowedModes.has(body.mode) ? body.mode : 'auto';
+
+    let sandbox: Awaited<ReturnType<typeof createIsolatedSandbox>> | null = null;
+    try {
+      const normalizedFiles: SolverFile[] = body.files.map((f) => ({
+        path: String(f.path || ''),
+        content: typeof f.content === 'string' ? f.content : '',
+        pieceId: f.pieceId,
+      }));
+      sandbox = await createIsolatedSandbox(normalizedFiles);
+      const dependencies = inspectWorkspaceFiles(normalizedFiles);
+      const execution = await verifySandboxWorkspace(
+        sandbox.sandboxDir,
+        normalizedFiles,
+        mode,
+        typeof body.targetFile === 'string' && body.targetFile.trim()
+          ? body.targetFile.trim()
+          : undefined
+      );
+      res.json({ dependencies, execution });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to execute workspace files.',
+      });
+    } finally {
+      if (sandbox) {
+        await sandbox.cleanup().catch(() => {});
+      }
+    }
+  });
+
+  // Autonomous closed-loop Assignment Engine endpoint (NDJSON live progress stream)
+  app.post('/api/solver/run', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      res.status(500).json({
+        error:
+          'GEMINI_API_KEY is not configured on the server. Add your Gemini API key in Settings > Secrets and try again.',
+      });
+      return;
+    }
+
+    const body = req.body as Partial<SolverRunInput>;
+    if (!body || typeof body.assignment !== 'string' || !body.assignment.trim()) {
+      res.status(400).json({ error: 'Describe the coding assignment or repair goal to run.' });
+      return;
+    }
+    if (!Array.isArray(body.files) || body.files.length === 0) {
+      res.status(400).json({
+        error: 'Load or upload at least one code file (or choose a sample assignment) first.',
+      });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const controller = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    });
+
+    const writeChunk = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify(payload)}\n`);
+      }
+    };
+
+    try {
+      const summary = await runAutonomousAssignment(
+        {
+          assignment: body.assignment,
+          files: body.files,
+          verifyMode: body.verifyMode || 'auto',
+          targetFile: body.targetFile,
+          maxIterations: body.maxIterations,
+          learnedSolutions: Array.isArray(body.learnedSolutions) ? body.learnedSolutions : [],
+        },
+        apiKey,
+        (event) => writeChunk({ type: 'step', event }),
+        controller.signal
+      );
+
+      writeChunk({ type: 'complete', summary });
+      res.end();
+    } catch (err: unknown) {
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: number }).status)
+          : 500;
+      let message =
+        err instanceof Error ? err.message : 'Assignment engine encountered an unexpected error.';
+
+      if (status === 429) {
+        message = 'Gemini API rate limit reached (429). Wait a few seconds and retry.';
+      } else if (status === 403) {
+        message =
+          'Gemini API access was denied (403). Check your API key in Settings > Secrets.';
+      }
+
+      writeChunk({ type: 'error', error: message });
+      res.end();
+    }
+  });
+
+  if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`AutoMind Studio server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
