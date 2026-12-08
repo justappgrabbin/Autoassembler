@@ -319,6 +319,26 @@ export interface LearnedSolution {
   failedApproaches?: string[];
 }
 
+export interface ComposedCapability {
+  id: string;
+  name: string;
+  description: string;
+  primitiveIds: string[];
+  verified: boolean;
+  createdAt: string;
+  lastUsedAt?: string;
+  timesUsed?: number;
+}
+
+export interface SolverCheckpoint {
+  id: string;
+  assignment: string;
+  files: SolverFile[];
+  iteration: number;
+  verifyMode: SolverRunnerKind;
+  savedAt: string;
+}
+
 export interface SolverExecutionReceipt {
   runId: string;
   mode: 'llm' | 'headless';
@@ -386,6 +406,8 @@ export interface SolverRunSummary {
 
 export type EngineRuntimeMode = 'llm' | 'headless';
 
+export type TranslationScope = 'docs-only' | 'docs-and-comments' | 'docs-comments-ui';
+
 export interface AppRuntimeSettings {
   runtimeMode: EngineRuntimeMode;
   autoSyncMcpWorkspace: boolean;
@@ -423,6 +445,7 @@ export interface PersistedWorkspaceSnapshot {
     | 'requests'
     | 'quantizer'
     | 'artifacts'
+    | 'translator'
     | 'settings';
   pieces: MeshPiece[];
   skippedArchiveEntries: SkippedArchiveEntry[];

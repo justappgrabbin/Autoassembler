@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Cpu,
   HardDrive,
+  Languages,
   Layers,
   LayoutGrid,
   LogOut,
@@ -90,6 +91,7 @@ import { SaveClearModal } from './components/SaveClearModal';
 import { ChangeRequestsView } from './components/ChangeRequestsView';
 import { AssignmentEngineView } from './components/AssignmentEngineView';
 import { SettingsMcpView } from './components/SettingsMcpView';
+import { RepoTranslatorView } from './components/RepoTranslatorView';
 
 type ActiveSection =
   | 'locator'
@@ -99,6 +101,7 @@ type ActiveSection =
   | 'requests'
   | 'quantizer'
   | 'artifacts'
+  | 'translator'
   | 'settings';
 
 interface FolderCrumb {
@@ -114,6 +117,7 @@ const SECTION_LABELS: Record<ActiveSection, string> = {
   requests: 'Change Requests',
   quantizer: 'App Quantizer',
   artifacts: 'Gallery & Saved',
+  translator: 'Repo Translator',
   settings: 'Settings & MCP',
 };
 
@@ -250,6 +254,7 @@ function isValidSection(val: unknown): val is ActiveSection {
     val === 'requests' ||
     val === 'quantizer' ||
     val === 'artifacts' ||
+    val === 'translator' ||
     val === 'settings'
   );
 }
@@ -545,7 +550,8 @@ export default function App() {
           } else if (
             snapshot.lastSection === 'requests' ||
             snapshot.lastSection === 'settings' ||
-            snapshot.lastSection === 'solver'
+            snapshot.lastSection === 'solver' ||
+            snapshot.lastSection === 'translator'
           ) {
             setSection(snapshot.lastSection);
           }
@@ -1989,6 +1995,7 @@ export default function ${componentName}() {
       icon: LayoutGrid,
       count: galleryApps.length || undefined,
     },
+    { id: 'translator', label: 'Repo Translator', shortLabel: 'Translate', icon: Languages },
     { id: 'settings', label: 'Settings & MCP', shortLabel: 'Settings', icon: Settings },
   ];
 
@@ -2412,6 +2419,22 @@ export default function ${componentName}() {
               }
               onRestoreWorkspaceFromDrive={handleRestoreWorkspaceFromDrive}
               restoringFileId={restoringDriveFileId}
+            />
+          )}
+
+          {section === 'translator' && (
+            <RepoTranslatorView
+              appName={appName}
+              pieces={pieces}
+              runtimeMode={runtimeSettings.runtimeMode}
+              isImporting={isImporting}
+              canUndoApply={Boolean(lastSolverUndoPieces)}
+              onChangeRuntimeMode={handleChangeRuntimeMode}
+              onApplyTranslatedFilesToWorkspace={handleApplyVerifiedFilesToWorkspace}
+              onUndoApply={handleUndoSolverApply}
+              onUploadLocalFiles={handleUploadLocalFiles}
+              onGoToAssembler={() => setSection('assembler')}
+              onGoToTestRunner={() => setSection('test')}
             />
           )}
 

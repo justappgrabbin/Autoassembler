@@ -15,10 +15,15 @@ import {
 import { runHeadlessAssignment } from './server/headlessSolver.ts';
 import { runAcceptanceProofSuite } from './server/acceptanceSuite.ts';
 import { mcpHost } from './server/mcpServer.ts';
+import {
+  importPublicGitHubRepo,
+  translateSingleFile,
+} from './server/repoTranslator.ts';
 import type {
   EngineRuntimeMode,
   SolverFile,
   SolverRunnerKind,
+  TranslationScope,
 } from './src/types/automind.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -552,6 +557,85 @@ async function startServer() {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to execute acceptance proof suite.',
       });
+    }
+  });
+
+  // Public GitHub repository importer (strictly allowlisted github.com / codeload.github.com)
+  app.post('/api/github/import', async (req, res) => {
+    const repoUrl = typeof (req.body as { repoUrl?: unknown })?.repoUrl === 'string'
+      ? (req.body as { repoUrl: string }).repoUrl
+      : '';
+    if (!repoUrl.trim()) {
+      res.status(400).json({
+        error: 'Enter a public GitHub repository URL (e.g. https://github.com/owner/repo).',
+      });
+      return;
+    }
+
+    try {
+      const imported = await importPublicGitHubRepo(repoUrl);
+      res.json(imported);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to import GitHub repository.',
+      });
+    }
+  });
+
+  // Code-safe single-file translator (translates strictly human words; supports LLM & Headless modes)
+  app.post('/api/translate/file', async (req, res) => {
+    const body = req.body as {
+      path?: string;
+      content?: string;
+      targetLanguage?: string;
+      scope?: TranslationScope;
+      runtimeMode?: EngineRuntimeMode;
+    };
+
+    if (!body || typeof body.path !== 'string' || typeof body.content !== 'string') {
+      res.status(400).json({ error: 'Provide file path and content to translate.' });
+      return;
+    }
+
+    const allowedScopes = new Set<TranslationScope>([
+      'docs-only',
+      'docs-and-comments',
+      'docs-comments-ui',
+    ]);
+    const scope: TranslationScope =
+      body.scope && allowedScopes.has(body.scope) ? body.scope : 'docs-comments-ui';
+    const runtimeMode: EngineRuntimeMode =
+      body.runtimeMode === 'headless' ? 'headless' : 'llm';
+    const targetLanguage =
+      typeof body.targetLanguage === 'string' && body.targetLanguage.trim()
+        ? body.targetLanguage.trim().slice(0, 40)
+        : 'English';
+
+    try {
+      const result = await translateSingleFile({
+        path: body.path,
+        content: body.content,
+        targetLanguage,
+        scope,
+        runtimeMode,
+        apiKey: process.env.GEMINI_API_KEY,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      const status =
+        typeof err === 'object' && err !== null && 'status' in err
+          ? Number((err as { status?: number }).status)
+          : 500;
+      let message =
+        err instanceof Error ? err.message : 'Unable to translate this file right now.';
+      if (status === 429) {
+        message =
+          'Gemini API rate limit reached (429). Wait a few seconds and retry, or switch to Headless (No LLM) mode.';
+      } else if (status === 403) {
+        message =
+          'Gemini API access was denied (403). Check your API key in Settings > Secrets.';
+      }
+      res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
     }
   });
 

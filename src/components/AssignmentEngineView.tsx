@@ -546,32 +546,6 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
     }
   };
 
-  const handleRunAcceptanceSuite = async () => {
-    if (isRunningProof || isRunning) return;
-    setIsRunningProof(true);
-    setErrorMessage(null);
-    setActiveTab('proof');
-    try {
-      const response = await fetch('/api/solver/acceptance', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      const data = (await response.json().catch(() => ({}))) as AcceptanceSuiteReport & {
-        error?: string;
-      };
-      if (!response.ok) {
-        throw new Error(data.error || `Proof suite failed (HTTP ${response.status}).`);
-      }
-      setProofReport(data);
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Unable to run acceptance proof suite.'
-      );
-    } finally {
-      setIsRunningProof(false);
-    }
-  };
-
   const handleDownloadVerifiedZip = async () => {
     const zip = new JSZip();
     for (const f of files) {
