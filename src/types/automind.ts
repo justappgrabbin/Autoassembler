@@ -415,15 +415,115 @@ export interface AppRuntimeSettings {
   defaultVerifyMode: SolverRunnerKind;
 }
 
+export type AgentScope = 'read' | 'write' | 'execute' | 'translate' | 'learn' | 'admin';
+
+export interface WorkspaceShareEntry {
+  agentId: string;
+  permission: 'read' | 'write';
+  grantedAt: string;
+}
+
+export interface AgentCredentialSummary {
+  id: string;
+  name: string;
+  scopes: AgentScope[];
+  allowedWorkspaceIds: string[] | '*';
+  revoked: boolean;
+  createdAt: string;
+  lastUsedAt: string | null;
+  tokenPrefix: string;
+  isAdminPrincipal?: boolean;
+}
+
+export interface WorkspaceAssignmentJob {
+  id: string;
+  workspaceId: string;
+  agentId: string;
+  agentName: string;
+  assignment: string;
+  mode: EngineRuntimeMode;
+  status: 'running' | 'verified' | 'failed';
+  startedAt: string;
+  completedAt: string | null;
+  baseRevision: number;
+  appliedRevision: number | null;
+  summary: string;
+  diffs: Array<{
+    path: string;
+    action: 'modified' | 'created' | 'deleted';
+    linesAdded: number;
+    linesRemoved: number;
+  }>;
+  finalVerification: SolverExecutionResult | null;
+  receipt: SolverExecutionReceipt | null;
+  error?: string;
+  learnedSolutionId?: string;
+  reusedSolutionIds: string[];
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  ownerAgentId: string;
+  sharedWith: WorkspaceShareEntry[];
+  revision: number;
+  fileCount: number;
+  totalBytes: number;
+  createdAt: string;
+  updatedAt: string;
+  lastModifiedBy: string;
+  activeJobsCount: number;
+  recentJobCount: number;
+}
+
+export interface SharedLearnedSolution extends LearnedSolution {
+  verified: true;
+  provenance: {
+    workspaceId: string;
+    agentId: string;
+    agentName: string;
+    runId: string;
+    verifiedAt: string;
+    commandLabel: string;
+    testsPassed?: number;
+    testsTotal?: number;
+  };
+}
+
+export interface MultiAgentVerificationCheck {
+  id: string;
+  name: string;
+  passed: boolean;
+  durationMs: number;
+  evidence: string;
+  details?: Record<string, unknown>;
+}
+
+export interface MultiAgentVerificationReport {
+  runAt: string;
+  serverUrl: string;
+  totalDurationMs: number;
+  passedCount: number;
+  totalCount: number;
+  allPassed: boolean;
+  checks: MultiAgentVerificationCheck[];
+}
+
 export interface McpServerStatus {
   enabled: boolean;
   endpointPath: string;
   protocolVersion: string;
+  transport: 'streamable-http';
   token: string;
+  activeWorkspaceId: string;
   syncedFileCount: number;
   syncedAppName: string;
   lastSyncedAt: string | null;
   totalCalls: number;
+  activeSessions: number;
+  workspaceCount: number;
+  activeAgentCount: number;
+  sharedLearnedCount: number;
   tools: Array<{
     name: string;
     description: string;

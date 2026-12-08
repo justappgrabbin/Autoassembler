@@ -312,6 +312,10 @@ export default function App() {
   const [runtimeSettings, setRuntimeSettings] = useState<AppRuntimeSettings>(
     loadInitialRuntimeSettings
   );
+  // Multi-agent MCP Studio admin Bearer token (strictly in memory, never localStorage)
+  const [studioAdminToken, setStudioAdminToken] = useState<string>('');
+  const [requiresManualAdminToken, setRequiresManualAdminToken] = useState<boolean>(false);
+  const [activeMcpWorkspaceId, setActiveMcpWorkspaceId] = useState<string>('ws_studio');
 
   // Local browser persistence & Gallery state (IndexedDB)
   const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
@@ -625,9 +629,50 @@ export default function App() {
     }
   }, [runtimeSettings]);
 
-  // Automatically keep the built-in MCP server workspace synced when enabled in settings
+  // Bootstrap in-memory Studio Admin Bearer token for protected workspace & MCP routes
   useEffect(() => {
-    if (!workspaceHydrated || !runtimeSettings.autoSyncMcpWorkspace) return;
+    let active = true;
+    fetch('/api/auth/studio-session', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-AutoMind-Studio': '1',
+      },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            token?: string;
+            requiresManualToken?: boolean;
+            defaultWorkspaceId?: string;
+          } | null
+        ) => {
+          if (!active || !data) return;
+          if (data.requiresManualToken) {
+            setRequiresManualAdminToken(true);
+            return;
+          }
+          if (typeof data.token === 'string' && data.token) {
+            setStudioAdminToken(data.token);
+            setRequiresManualAdminToken(false);
+          }
+          if (typeof data.defaultWorkspaceId === 'string' && data.defaultWorkspaceId) {
+            setActiveMcpWorkspaceId((curr) => curr || data.defaultWorkspaceId!);
+          }
+        }
+      )
+      .catch(() => {
+        // Ignore offline/network errors on boot
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Automatically keep the selected persistent MCP workspace synced when enabled in settings
+  useEffect(() => {
+    if (!workspaceHydrated || !runtimeSettings.autoSyncMcpWorkspace || !studioAdminToken) return;
     const timer = window.setTimeout(() => {
       const seen = new Set<string>();
       const files: SolverFile[] = [];
@@ -643,9 +688,12 @@ export default function App() {
         seen.add(relPath);
         files.push({ path: relPath, content: p.content || '', pieceId: p.id });
       }
-      fetch('/api/mcp/sync', {
+      fetch(`/api/workspaces/${encodeURIComponent(activeMcpWorkspaceId)}/sync`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${studioAdminToken}`,
+        },
         body: JSON.stringify({ appName, files }),
       }).catch(() => {
         // Silent background sync
@@ -653,7 +701,14 @@ export default function App() {
     }, 600);
 
     return () => window.clearTimeout(timer);
-  }, [workspaceHydrated, runtimeSettings.autoSyncMcpWorkspace, appName, pieces]);
+  }, [
+    workspaceHydrated,
+    runtimeSettings.autoSyncMcpWorkspace,
+    studioAdminToken,
+    activeMcpWorkspaceId,
+    appName,
+    pieces,
+  ]);
 
   const handleChangeRuntimeMode = useCallback((mode: EngineRuntimeMode) => {
     setRuntimeSettings((prev) => ({ ...prev, runtimeMode: mode }));
@@ -2443,11 +2498,16 @@ export default function ${componentName}() {
               appName={appName}
               pieces={pieces}
               settings={runtimeSettings}
+              adminToken={studioAdminToken}
+              requiresManualAdminToken={requiresManualAdminToken}
+              activeWorkspaceId={activeMcpWorkspaceId}
+              onChangeAdminToken={setStudioAdminToken}
+              onChangeActiveWorkspaceId={setActiveMcpWorkspaceId}
               onChangeSettings={setRuntimeSettings}
               onPullFilesFromMcp={(mcpFiles) =>
                 handleApplyVerifiedFilesToWorkspace(
                   mcpFiles,
-                  'Pulled latest files from built-in MCP server'
+                  `Pulled latest files from workspace ${activeMcpWorkspaceId}`
                 )
               }
               onGoToSolver={() => setSection('solver')}

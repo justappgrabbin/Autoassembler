@@ -16,10 +16,21 @@ import { runHeadlessAssignment } from './server/headlessSolver.ts';
 import { runAcceptanceProofSuite } from './server/acceptanceSuite.ts';
 import { mcpHost } from './server/mcpServer.ts';
 import {
+  AuthError,
+  ForbiddenError,
+  NotFoundError,
+  RevisionConflictError,
+  WorkspaceLimitError,
+  workspaceStore,
+  type AuthenticatedAgent,
+} from './server/workspaceStore.ts';
+import { runMultiAgentVerification } from './server/multiAgentVerification.ts';
+import {
   importPublicGitHubRepo,
   translateSingleFile,
 } from './server/repoTranslator.ts';
 import type {
+  AgentScope,
   EngineRuntimeMode,
   SolverFile,
   SolverRunnerKind,
@@ -639,66 +650,395 @@ async function startServer() {
     }
   });
 
-  // MCP Server Control & Workspace Sync Endpoints
-  app.get('/api/mcp/status', (_req, res) => {
-    res.json(mcpHost.getStatus());
+  // ==================== PROTECTED MULTI-AGENT WORKSPACE & MCP API ====================
+
+  interface AuthedRequest extends express.Request {
+    agent?: AuthenticatedAgent;
+  }
+
+  function sendStoreError(res: express.Response, err: unknown): void {
+    if (err instanceof AuthError) {
+      res.status(401).json({ error: err.message });
+      return;
+    }
+    if (err instanceof ForbiddenError) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    if (err instanceof NotFoundError) {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err instanceof RevisionConflictError) {
+      res.status(409).json({
+        error: err.message,
+        workspaceId: err.workspaceId,
+        expectedRevision: err.expectedRevision,
+        currentRevision: err.currentRevision,
+        lastModifiedBy: err.lastModifiedBy,
+      });
+      return;
+    }
+    if (err instanceof WorkspaceLimitError) {
+      res.status(413).json({ error: err.message });
+      return;
+    }
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Workspace operation failed.',
+    });
+  }
+
+  function requireAgentAuth(requiredScope?: AgentScope): express.RequestHandler {
+    return (req, res, next) => {
+      try {
+        const agent = workspaceStore.authenticateBearer(req.headers.authorization);
+        if (requiredScope) {
+          workspaceStore.assertScope(agent, requiredScope);
+        }
+        (req as AuthedRequest).agent = agent;
+        next();
+      } catch (err) {
+        sendStoreError(res, err);
+      }
+    };
+  }
+
+  // Same-origin Studio UI session bootstrap (never discloses token if MCP_ADMIN_TOKEN env var is set)
+  app.post('/api/auth/studio-session', (req, res) => {
+    if (req.headers['x-automind-studio'] !== '1') {
+      res.status(403).json({ error: 'Forbidden studio session request.' });
+      return;
+    }
+    const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+      res.status(403).json({ error: 'Cross-site studio session bootstrap is blocked.' });
+      return;
+    }
+    const rawOrigin = String(req.headers.origin || req.headers.referer || '');
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    if (!rawOrigin || !rawHost) {
+      res.status(403).json({ error: 'Origin verification required for studio session.' });
+      return;
+    }
+    try {
+      const originHost = new URL(rawOrigin).host.toLowerCase();
+      if (originHost !== rawHost) {
+        res.status(403).json({ error: 'Origin host mismatch.' });
+        return;
+      }
+    } catch {
+      res.status(403).json({ error: 'Invalid Origin header.' });
+      return;
+    }
+
+    if (workspaceStore.hasFixedEnvAdminToken()) {
+      res.json({ requiresManualToken: true });
+      return;
+    }
+
+    res.json({
+      requiresManualToken: false,
+      token: workspaceStore.getAdminToken(),
+      defaultWorkspaceId: workspaceStore.getDefaultWorkspaceId(),
+    });
   });
 
-  app.post('/api/mcp/config', (req, res) => {
+  // Protected MCP Admin Endpoints
+  app.get('/api/mcp/status', requireAgentAuth('admin'), (req, res) => {
+    const workspaceId =
+      typeof req.query.workspaceId === 'string' && req.query.workspaceId.trim()
+        ? req.query.workspaceId.trim()
+        : undefined;
+    res.json(mcpHost.getStatus(workspaceId));
+  });
+
+  app.post('/api/mcp/config', requireAgentAuth('admin'), (req, res) => {
     const enabled = Boolean((req.body as { enabled?: boolean })?.enabled);
     res.json(mcpHost.setEnabled(enabled));
   });
 
-  app.post('/api/mcp/token/rotate', (_req, res) => {
-    res.json(mcpHost.rotateToken());
+  app.post('/api/mcp/token/rotate', requireAgentAuth('admin'), async (_req, res) => {
+    try {
+      const status = await mcpHost.rotateAdminToken();
+      res.json(status);
+    } catch (err) {
+      sendStoreError(res, err);
+    }
   });
 
-  app.post('/api/mcp/sync', (req, res) => {
-    const body = req.body as { appName?: string; files?: SolverFile[] };
-    const files = Array.isArray(body?.files) ? body.files : [];
-    res.json(mcpHost.syncWorkspace(body?.appName || 'AutoMind', files));
+  app.get('/api/mcp/agents', requireAgentAuth('admin'), (_req, res) => {
+    res.json({ agents: workspaceStore.listAgents() });
   });
 
-  app.get('/api/mcp/files', (_req, res) => {
-    res.json({ files: mcpHost.getSyncedFiles() });
+  app.post('/api/mcp/agents', requireAgentAuth('admin'), async (req, res) => {
+    try {
+      const body = req.body as {
+        name?: string;
+        scopes?: AgentScope[];
+        allowedWorkspaceIds?: string[] | '*';
+      };
+      const created = await workspaceStore.createAgentCredential({
+        name: String(body?.name || ''),
+        scopes: body?.scopes,
+        allowedWorkspaceIds: body?.allowedWorkspaceIds,
+      });
+      res.status(201).json(created);
+    } catch (err) {
+      sendStoreError(res, err);
+    }
   });
 
-  // Real MCP JSON-RPC 2.0 HTTP Endpoint for external AI agents
-  app.post('/api/mcp', async (req, res) => {
+  app.post('/api/mcp/agents/:agentId/revoke', requireAgentAuth('admin'), async (req, res) => {
+    try {
+      const updated = await workspaceStore.revokeAgentCredential(req.params.agentId);
+      res.json({ agent: updated });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.post('/api/mcp/verify-multi-agent', requireAgentAuth('admin'), async (_req, res) => {
+    try {
+      const report = await runMultiAgentVerification(`http://127.0.0.1:${PORT}`);
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Multi-agent verification failed.',
+      });
+    }
+  });
+
+  // Protected Persistent Workspace Endpoints (every operation resolves workspaceId)
+  app.get('/api/workspaces', requireAgentAuth('read'), (req, res) => {
+    const agent = (req as AuthedRequest).agent!;
+    res.json({
+      workspaces: workspaceStore.listWorkspacesForAgent(agent),
+      defaultWorkspaceId: workspaceStore.getDefaultWorkspaceId(),
+    });
+  });
+
+  app.post('/api/workspaces', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = req.body as {
+        id?: string;
+        name?: string;
+        files?: SolverFile[];
+        sharedWith?: Array<{ agentId: string; permission: 'read' | 'write' }>;
+      };
+      const created = await workspaceStore.createWorkspace(agent, {
+        id: body?.id,
+        name: body?.name || 'Untitled Workspace',
+        files: Array.isArray(body?.files) ? body.files : [],
+        sharedWith: body?.sharedWith,
+      });
+      res.status(201).json({ workspace: created });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.get('/api/workspaces/:workspaceId', requireAgentAuth('read'), (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const ws = workspaceStore.getWorkspaceForAgent(agent, req.params.workspaceId, 'read');
+      res.json({
+        workspace: workspaceStore.toWorkspaceSummary(ws),
+        files: ws.files,
+        jobs: ws.jobs,
+      });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.post('/api/workspaces/:workspaceId/sync', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = req.body as {
+        name?: string;
+        appName?: string;
+        files?: SolverFile[];
+        expectedRevision?: number;
+      };
+      const files = Array.isArray(body?.files) ? body.files : [];
+      const summary = await workspaceStore.syncWorkspaceFiles(agent, req.params.workspaceId, {
+        name: body?.name || body?.appName,
+        files,
+        expectedRevision:
+          typeof body?.expectedRevision === 'number' ? body.expectedRevision : undefined,
+      });
+      res.json({ workspace: summary, status: mcpHost.getStatus(summary.id) });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.post('/api/workspaces/:workspaceId/files', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = req.body as {
+        path?: string;
+        content?: string;
+        expectedRevision?: number;
+      };
+      const result = await workspaceStore.writeWorkspaceFile(agent, req.params.workspaceId, {
+        path: String(body?.path || ''),
+        content: typeof body?.content === 'string' ? body.content : '',
+        expectedRevision:
+          typeof body?.expectedRevision === 'number' ? body.expectedRevision : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.post('/api/workspaces/:workspaceId/share', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = req.body as {
+        agentId?: string;
+        permission?: 'read' | 'write' | 'revoke';
+      };
+      const permission =
+        body?.permission === 'read' || body?.permission === 'write' || body?.permission === 'revoke'
+          ? body.permission
+          : 'read';
+      const summary = await workspaceStore.shareWorkspace(
+        agent,
+        req.params.workspaceId,
+        String(body?.agentId || ''),
+        permission
+      );
+      res.json({ workspace: summary });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.get('/api/workspaces/:workspaceId/jobs', requireAgentAuth('read'), (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const jobId =
+        typeof req.query.jobId === 'string' && req.query.jobId.trim()
+          ? req.query.jobId.trim()
+          : undefined;
+      const jobs = workspaceStore.getWorkspaceJobs(agent, req.params.workspaceId, jobId);
+      res.json({ workspaceId: req.params.workspaceId, jobs });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  // Protected Shared Verified Learning Endpoint
+  app.get('/api/learning/shared', requireAgentAuth('learn'), (_req, res) => {
+    res.json({ solutions: workspaceStore.listVerifiedLearnedSolutions() });
+  });
+
+  // Protected Backward-Compatible Aliases (resolved against workspaceId or default ws_studio)
+  app.post('/api/mcp/sync', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = req.body as {
+        workspaceId?: string;
+        appName?: string;
+        files?: SolverFile[];
+        expectedRevision?: number;
+      };
+      const wsId =
+        typeof body?.workspaceId === 'string' && body.workspaceId.trim()
+          ? body.workspaceId.trim()
+          : workspaceStore.getDefaultWorkspaceId();
+      const summary = await workspaceStore.syncWorkspaceFiles(agent, wsId, {
+        name: body?.appName,
+        files: Array.isArray(body?.files) ? body.files : [],
+        expectedRevision:
+          typeof body?.expectedRevision === 'number' ? body.expectedRevision : undefined,
+      });
+      res.json(mcpHost.getStatus(summary.id));
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.get('/api/mcp/files', requireAgentAuth('read'), (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const wsId =
+        typeof req.query.workspaceId === 'string' && req.query.workspaceId.trim()
+          ? req.query.workspaceId.trim()
+          : workspaceStore.getDefaultWorkspaceId();
+      const ws = workspaceStore.getWorkspaceForAgent(agent, wsId, 'read');
+      res.json({
+        workspaceId: ws.id,
+        revision: ws.revision,
+        files: ws.files,
+      });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  // Official Standards-Compliant MCP Streamable HTTP Endpoint (POST, GET, DELETE /api/mcp)
+  app.all('/api/mcp', async (req, res) => {
+    if (req.method !== 'POST' && req.method !== 'GET' && req.method !== 'DELETE') {
+      res.status(405).json({ error: 'Method not allowed on MCP Streamable HTTP endpoint.' });
+      return;
+    }
+
     if (!mcpHost.isEnabled()) {
       res.status(503).json({
         jsonrpc: '2.0',
         id: (req.body as { id?: string | number | null })?.id ?? null,
         error: {
           code: -32000,
-          message: 'AutoMind MCP Server is currently turned OFF. Enable it in Settings > MCP Server.',
+          message:
+            'AutoMind MCP Server is currently turned OFF. Enable it in Settings > MCP Server.',
         },
       });
       return;
     }
 
-    if (!mcpHost.verifyBearerToken(req.headers.authorization)) {
+    let agent: AuthenticatedAgent;
+    try {
+      agent = workspaceStore.authenticateBearer(req.headers.authorization);
+    } catch (err) {
       res.status(401).json({
         jsonrpc: '2.0',
         id: (req.body as { id?: string | number | null })?.id ?? null,
         error: {
           code: -32001,
-          message: 'Unauthorized. Provide a valid Authorization: Bearer <token> header.',
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unauthorized. Provide a valid Authorization: Bearer <token> header.',
         },
       });
       return;
     }
 
     try {
-      const rpcResponse = await mcpHost.handleJsonRpc(req.body || {});
-      res.json(rpcResponse);
+      await mcpHost.handleStreamableHttpRequest(req, res, req.body, agent);
     } catch (err) {
+      if (res.headersSent) return;
+      if (err instanceof ForbiddenError) {
+        res.status(403).json({
+          jsonrpc: '2.0',
+          id: (req.body as { id?: string | number | null })?.id ?? null,
+          error: { code: -32003, message: err.message },
+        });
+        return;
+      }
       res.status(500).json({
         jsonrpc: '2.0',
         id: (req.body as { id?: string | number | null })?.id ?? null,
         error: {
           code: -32603,
-          message: err instanceof Error ? err.message : 'Internal MCP error',
+          message: err instanceof Error ? err.message : 'Internal MCP Streamable HTTP error',
         },
       });
     }
