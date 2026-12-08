@@ -10,6 +10,7 @@ import {
   Menu,
   MessageSquare,
   Play,
+  Settings,
   Terminal,
   X,
 } from 'lucide-react';
@@ -50,8 +51,10 @@ import {
 } from './utils/workspacePersistence';
 import type {
   AiWorkspaceAction,
+  AppRuntimeSettings,
   ChangeRequestThread,
   DriveFileItem,
+  EngineRuntimeMode,
   LayoutNavItem,
   LearnedSolution,
   MeshEdge,
@@ -86,6 +89,7 @@ import { SavedArtifactsView } from './components/SavedArtifactsView';
 import { SaveClearModal } from './components/SaveClearModal';
 import { ChangeRequestsView } from './components/ChangeRequestsView';
 import { AssignmentEngineView } from './components/AssignmentEngineView';
+import { SettingsMcpView } from './components/SettingsMcpView';
 
 type ActiveSection =
   | 'locator'
@@ -94,7 +98,8 @@ type ActiveSection =
   | 'test'
   | 'requests'
   | 'quantizer'
-  | 'artifacts';
+  | 'artifacts'
+  | 'settings';
 
 interface FolderCrumb {
   id: string;
@@ -109,7 +114,44 @@ const SECTION_LABELS: Record<ActiveSection, string> = {
   requests: 'Change Requests',
   quantizer: 'App Quantizer',
   artifacts: 'Gallery & Saved',
+  settings: 'Settings & MCP',
 };
+
+const DEFAULT_RUNTIME_SETTINGS: AppRuntimeSettings = {
+  runtimeMode: 'llm',
+  autoSyncMcpWorkspace: true,
+  defaultMaxCycles: 4,
+  defaultVerifyMode: 'auto',
+};
+
+const RUNTIME_SETTINGS_STORAGE_KEY = 'automind_runtime_settings_v1';
+
+function loadInitialRuntimeSettings(): AppRuntimeSettings {
+  try {
+    const raw = window.localStorage.getItem(RUNTIME_SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_RUNTIME_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<AppRuntimeSettings>;
+    return {
+      runtimeMode: parsed.runtimeMode === 'headless' ? 'headless' : 'llm',
+      autoSyncMcpWorkspace:
+        typeof parsed.autoSyncMcpWorkspace === 'boolean' ? parsed.autoSyncMcpWorkspace : true,
+      defaultMaxCycles:
+        typeof parsed.defaultMaxCycles === 'number' &&
+        parsed.defaultMaxCycles >= 1 &&
+        parsed.defaultMaxCycles <= 6
+          ? parsed.defaultMaxCycles
+          : 4,
+      defaultVerifyMode:
+        parsed.defaultVerifyMode === 'compile' ||
+        parsed.defaultVerifyMode === 'test' ||
+        parsed.defaultVerifyMode === 'run'
+          ? parsed.defaultVerifyMode
+          : 'auto',
+    };
+  } catch {
+    return DEFAULT_RUNTIME_SETTINGS;
+  }
+}
 
 const VALID_LAYERS = new Set<MeshLayer>([
   'config-weights',
@@ -207,7 +249,8 @@ function isValidSection(val: unknown): val is ActiveSection {
     val === 'test' ||
     val === 'requests' ||
     val === 'quantizer' ||
-    val === 'artifacts'
+    val === 'artifacts' ||
+    val === 'settings'
   );
 }
 
@@ -258,9 +301,12 @@ export default function App() {
     customEdges: MeshEdge[];
   } | null>(null);
 
-  // Assignment Engine Learned Memory & undo state
+  // Assignment Engine Learned Memory, Runtime Settings & undo state
   const [learnedSolutions, setLearnedSolutions] = useState<LearnedSolution[]>([]);
   const [lastSolverUndoPieces, setLastSolverUndoPieces] = useState<MeshPiece[] | null>(null);
+  const [runtimeSettings, setRuntimeSettings] = useState<AppRuntimeSettings>(
+    loadInitialRuntimeSettings
+  );
 
   // Local browser persistence & Gallery state (IndexedDB)
   const [workspaceHydrated, setWorkspaceHydrated] = useState(false);
@@ -475,6 +521,14 @@ export default function App() {
           setUniformReport(snapshot.uniformReport ?? null);
           setChangeRequests(sanitizeChangeRequests(snapshot.changeRequests));
           if (snapshot.quantOptions) setQuantOptions(snapshot.quantOptions);
+          if (snapshot.runtimeSettings) {
+            setRuntimeSettings((prev) => ({
+              ...prev,
+              ...snapshot.runtimeSettings,
+              runtimeMode:
+                snapshot.runtimeSettings?.runtimeMode === 'headless' ? 'headless' : 'llm',
+            }));
+          }
           if (snapshot.savedAt) setLastSavedAt(snapshot.savedAt);
           if (safePieces.length > 0) {
             const nextSec = isValidSection(snapshot.lastSection)
@@ -488,8 +542,12 @@ export default function App() {
                 safePieces.length === 1 ? '' : 's'
               }).`
             );
-          } else if (Array.isArray(snapshot.changeRequests) && snapshot.changeRequests.length > 0) {
-            if (snapshot.lastSection === 'requests') setSection('requests');
+          } else if (
+            snapshot.lastSection === 'requests' ||
+            snapshot.lastSection === 'settings' ||
+            snapshot.lastSection === 'solver'
+          ) {
+            setSection(snapshot.lastSection);
           }
         }
       })
@@ -525,6 +583,7 @@ export default function App() {
         uniformReport,
         quantOptions,
         changeRequests,
+        runtimeSettings,
       };
       saveWorkspaceSnapshot(snapshot)
         .then(() => setLastSavedAt(savedAt))
@@ -548,7 +607,51 @@ export default function App() {
     uniformReport,
     quantOptions,
     changeRequests,
+    runtimeSettings,
   ]);
+
+  // Persist runtime settings quickly to localStorage so Headless/LLM preference survives immediately
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(RUNTIME_SETTINGS_STORAGE_KEY, JSON.stringify(runtimeSettings));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [runtimeSettings]);
+
+  // Automatically keep the built-in MCP server workspace synced when enabled in settings
+  useEffect(() => {
+    if (!workspaceHydrated || !runtimeSettings.autoSyncMcpWorkspace) return;
+    const timer = window.setTimeout(() => {
+      const seen = new Set<string>();
+      const files: SolverFile[] = [];
+      for (const p of pieces) {
+        if (!p.included && p.role === 'metadata') continue;
+        let relPath = (p.normalizedPath || p.name || 'file.txt')
+          .replace(/\\/g, '/')
+          .replace(/^\/+/, '');
+        if (!relPath || relPath.includes('..')) {
+          relPath = p.name.replace(/[^a-zA-Z0-9._-]/g, '_') || `piece_${files.length}.txt`;
+        }
+        if (seen.has(relPath)) relPath = `${files.length}_${relPath}`;
+        seen.add(relPath);
+        files.push({ path: relPath, content: p.content || '', pieceId: p.id });
+      }
+      fetch('/api/mcp/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ appName, files }),
+      }).catch(() => {
+        // Silent background sync
+      });
+    }, 600);
+
+    return () => window.clearTimeout(timer);
+  }, [workspaceHydrated, runtimeSettings.autoSyncMcpWorkspace, appName, pieces]);
+
+  const handleChangeRuntimeMode = useCallback((mode: EngineRuntimeMode) => {
+    setRuntimeSettings((prev) => ({ ...prev, runtimeMode: mode }));
+  }, []);
 
   const handleImportDriveFiles = async (items: DriveFileItem[]) => {
     const token = accessToken ?? getAccessToken();
@@ -1886,7 +1989,18 @@ export default function ${componentName}() {
       icon: LayoutGrid,
       count: galleryApps.length || undefined,
     },
+    { id: 'settings', label: 'Settings & MCP', shortLabel: 'Settings', icon: Settings },
   ];
+
+  // Mobile bottom navigation intentionally stays spacious with 4 primary actions;
+  // all 8 sections remain accessible in the slide-out side menu.
+  const mobileBottomNavItems = navItems.filter(
+    (item) =>
+      item.id === 'locator' ||
+      item.id === 'test' ||
+      item.id === 'requests' ||
+      item.id === 'artifacts'
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex">
@@ -2204,8 +2318,12 @@ export default function ${componentName}() {
               appName={appName}
               pieces={pieces}
               learnedSolutions={learnedSolutions}
+              runtimeMode={runtimeSettings.runtimeMode}
+              defaultVerifyMode={runtimeSettings.defaultVerifyMode}
+              defaultMaxCycles={runtimeSettings.defaultMaxCycles}
               isImporting={isImporting}
               canUndoSolverApply={Boolean(lastSolverUndoPieces)}
+              onChangeRuntimeMode={handleChangeRuntimeMode}
               onSaveLearnedSolution={handleSaveLearnedSolution}
               onRecordLearnedReuse={handleRecordLearnedReuse}
               onDeleteLearnedSolution={handleDeleteLearnedSolution}
@@ -2236,6 +2354,7 @@ export default function ${componentName}() {
             <ChangeRequestsView
               appName={appName}
               userDisplayName={user?.displayName || user?.email || 'You'}
+              runtimeMode={runtimeSettings.runtimeMode}
               pieces={pieces}
               assembled={assembledApp}
               suggestedLayout={suggestedLayout}
@@ -2243,6 +2362,7 @@ export default function ${componentName}() {
               isImporting={isImporting}
               importProgress={importProgress}
               canUndoAiChange={Boolean(lastAiUndoSnapshot)}
+              onChangeRuntimeMode={handleChangeRuntimeMode}
               onChangeThreads={setChangeRequests}
               onApplyAiActions={handleApplyAiActions}
               onUndoLastAiChange={handleUndoLastAiChange}
@@ -2294,16 +2414,33 @@ export default function ${componentName}() {
               restoringFileId={restoringDriveFileId}
             />
           )}
+
+          {section === 'settings' && (
+            <SettingsMcpView
+              appName={appName}
+              pieces={pieces}
+              settings={runtimeSettings}
+              onChangeSettings={setRuntimeSettings}
+              onPullFilesFromMcp={(mcpFiles) =>
+                handleApplyVerifiedFilesToWorkspace(
+                  mcpFiles,
+                  'Pulled latest files from built-in MCP server'
+                )
+              }
+              onGoToSolver={() => setSection('solver')}
+              onGoToRequests={() => setSection('requests')}
+            />
+          )}
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Navigation Bar (safe-area aware, thumb-zone accessible) */}
+      {/* Mobile Fixed Bottom Navigation Bar (4 clean primary tabs; remaining tools live in the side menu) */}
       <nav
         aria-label="Mobile navigation"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md pb-safe lg:hidden"
       >
-        <div className="flex h-15 overflow-x-auto">
-          {navItems.map((item) => {
+        <div className="grid h-15 grid-cols-4">
+          {mobileBottomNavItems.map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
             return (
@@ -2311,14 +2448,14 @@ export default function ${componentName}() {
                 key={item.id}
                 type="button"
                 onClick={() => setSection(item.id)}
-                className={`flex min-h-[48px] min-w-[56px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                className={`flex min-h-[48px] flex-col items-center justify-center gap-1 px-2 text-xs font-medium transition-colors whitespace-nowrap ${
                   active ? 'text-blue-700' : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
                 <span className="relative inline-flex items-center justify-center">
                   <Icon className="h-5 w-5" />
                   {item.count !== undefined && (
-                    <span className="ml-0.5 font-mono text-[10px] tabular-nums">{item.count}</span>
+                    <span className="ml-1 font-mono text-[10px] tabular-nums">{item.count}</span>
                   )}
                 </span>
                 <span className="leading-none">{item.shortLabel}</span>

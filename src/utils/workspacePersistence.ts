@@ -1,15 +1,20 @@
 import type {
+  ComposedCapability,
   LearnedSolution,
   PersistedWorkspaceSnapshot,
   SavedGalleryApp,
+  SolverCheckpoint,
 } from '../types/automind';
 
 const DB_NAME = 'automind_studio_workspace_v1';
 const STORE_NAME = 'snapshots';
 const GALLERY_STORE_NAME = 'gallery';
 const LEARNED_STORE_NAME = 'learned_solutions';
+const CAPABILITY_STORE_NAME = 'composed_capabilities';
+const CHECKPOINT_STORE_NAME = 'solver_checkpoints';
 const ACTIVE_KEY = 'active_workspace';
-const DB_VERSION = 3;
+const ACTIVE_CHECKPOINT_KEY = 'active_solver_checkpoint';
+const DB_VERSION = 4;
 
 function openWorkspaceDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -30,6 +35,12 @@ function openWorkspaceDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(LEARNED_STORE_NAME)) {
         db.createObjectStore(LEARNED_STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(CAPABILITY_STORE_NAME)) {
+        db.createObjectStore(CAPABILITY_STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(CHECKPOINT_STORE_NAME)) {
+        db.createObjectStore(CHECKPOINT_STORE_NAME);
       }
     };
 
@@ -309,4 +320,122 @@ export async function recordLearnedSolutionReuse(ids: string[]): Promise<void> {
     };
   });
 }
+
+/**
+ * Persists a Level 5 self-extended composed capability for future native runs.
+ */
+export async function saveComposedCapability(cap: ComposedCapability): Promise<void> {
+  const db = await openWorkspaceDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(CAPABILITY_STORE_NAME, 'readwrite');
+    tx.objectStore(CAPABILITY_STORE_NAME).put(cap);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('Failed to save composed capability.'));
+    };
+  });
+}
+
+export async function listComposedCapabilities(): Promise<ComposedCapability[]> {
+  try {
+    const db = await openWorkspaceDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(CAPABILITY_STORE_NAME, 'readonly');
+      const req = tx.objectStore(CAPABILITY_STORE_NAME).getAll();
+      req.onsuccess = () => {
+        db.close();
+        const items = (req.result as ComposedCapability[]) ?? [];
+        items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        resolve(items);
+      };
+      req.onerror = () => {
+        db.close();
+        reject(req.error ?? new Error('Failed to load composed capabilities.'));
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteComposedCapability(id: string): Promise<void> {
+  const db = await openWorkspaceDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(CAPABILITY_STORE_NAME, 'readwrite');
+    tx.objectStore(CAPABILITY_STORE_NAME).delete(id);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('Failed to delete composed capability.'));
+    };
+  });
+}
+
+/**
+ * Saves an active assignment checkpoint so interrupted work can resume without losing verified progress.
+ */
+export async function saveSolverCheckpoint(checkpoint: SolverCheckpoint): Promise<void> {
+  const db = await openWorkspaceDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(CHECKPOINT_STORE_NAME, 'readwrite');
+    tx.objectStore(CHECKPOINT_STORE_NAME).put(checkpoint, ACTIVE_CHECKPOINT_KEY);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error ?? new Error('Failed to save solver checkpoint.'));
+    };
+  });
+}
+
+export async function loadSolverCheckpoint(): Promise<SolverCheckpoint | null> {
+  try {
+    const db = await openWorkspaceDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(CHECKPOINT_STORE_NAME, 'readonly');
+      const req = tx.objectStore(CHECKPOINT_STORE_NAME).get(ACTIVE_CHECKPOINT_KEY);
+      req.onsuccess = () => {
+        db.close();
+        const result = req.result as SolverCheckpoint | undefined;
+        resolve(result && typeof result === 'object' ? result : null);
+      };
+      req.onerror = () => {
+        db.close();
+        reject(req.error ?? new Error('Failed to read solver checkpoint.'));
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function clearSolverCheckpoint(): Promise<void> {
+  try {
+    const db = await openWorkspaceDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CHECKPOINT_STORE_NAME, 'readwrite');
+      tx.objectStore(CHECKPOINT_STORE_NAME).delete(ACTIVE_CHECKPOINT_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error ?? new Error('Failed to clear solver checkpoint.'));
+      };
+    });
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
 

@@ -314,6 +314,45 @@ export interface LearnedSolution {
   createdAt: string;
   lastUsedAt?: string;
   timesReused: number;
+  learningLevel?: 1 | 2 | 3 | 4 | 5;
+  primitiveIds?: string[];
+  failedApproaches?: string[];
+}
+
+export interface SolverExecutionReceipt {
+  runId: string;
+  mode: 'llm' | 'headless';
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  operationsCount: number;
+  memoryRssMb: number;
+  cpuMs: number;
+  primitivesAttempted: string[];
+  primitivesSucceeded: string[];
+  failedApproaches: string[];
+  learningLevelReached: 1 | 2 | 3 | 4 | 5;
+  sandboxIsolated: boolean;
+  verified: boolean;
+}
+
+export interface AcceptanceTestResult {
+  id: string;
+  name: string;
+  requirement: string;
+  passed: boolean;
+  durationMs: number;
+  evidence: string;
+  metrics?: Record<string, string | number | boolean>;
+}
+
+export interface AcceptanceSuiteReport {
+  runAt: string;
+  totalDurationMs: number;
+  passedCount: number;
+  totalCount: number;
+  allPassed: boolean;
+  results: AcceptanceTestResult[];
 }
 
 export interface SolverStepEvent {
@@ -342,6 +381,31 @@ export interface SolverRunSummary {
   learnedSolution?: LearnedSolution;
   reusedSolutionIds: string[];
   completedAt: string;
+  receipt?: SolverExecutionReceipt;
+}
+
+export type EngineRuntimeMode = 'llm' | 'headless';
+
+export interface AppRuntimeSettings {
+  runtimeMode: EngineRuntimeMode;
+  autoSyncMcpWorkspace: boolean;
+  defaultMaxCycles: number;
+  defaultVerifyMode: SolverRunnerKind;
+}
+
+export interface McpServerStatus {
+  enabled: boolean;
+  endpointPath: string;
+  protocolVersion: string;
+  token: string;
+  syncedFileCount: number;
+  syncedAppName: string;
+  lastSyncedAt: string | null;
+  totalCalls: number;
+  tools: Array<{
+    name: string;
+    description: string;
+  }>;
 }
 
 export interface PersistedWorkspaceSnapshot {
@@ -351,7 +415,15 @@ export interface PersistedWorkspaceSnapshot {
   appName: string;
   activeProfileId: string;
   customKeywordsText: string;
-  lastSection: 'locator' | 'assembler' | 'solver' | 'test' | 'requests' | 'quantizer' | 'artifacts';
+  lastSection:
+    | 'locator'
+    | 'assembler'
+    | 'solver'
+    | 'test'
+    | 'requests'
+    | 'quantizer'
+    | 'artifacts'
+    | 'settings';
   pieces: MeshPiece[];
   skippedArchiveEntries: SkippedArchiveEntry[];
   customEdges: MeshEdge[];
@@ -359,6 +431,7 @@ export interface PersistedWorkspaceSnapshot {
   uniformReport: UniformizationReport | null;
   quantOptions: QuantizationOptions;
   changeRequests?: ChangeRequestThread[];
+  runtimeSettings?: AppRuntimeSettings;
 }
 
 export interface SavedGalleryApp {

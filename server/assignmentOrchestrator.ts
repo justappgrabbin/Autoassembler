@@ -8,14 +8,14 @@ import type {
   SolverRunSummary,
   SolverRunnerKind,
   SolverStepEvent,
-} from '../src/types/automind';
+} from '../src/types/automind.ts';
 import {
   computeFileDiff,
   createIsolatedSandbox,
   inspectWorkspaceFiles,
   sanitizeRelativePath,
   verifySandboxWorkspace,
-} from './assignmentSandbox';
+} from './assignmentSandbox.ts';
 
 export interface SolverRunInput {
   assignment: string;
@@ -226,6 +226,11 @@ export async function runAutonomousAssignment(
   emit: SolverEventEmitter,
   signal?: AbortSignal
 ): Promise<SolverRunSummary> {
+  const startedAt = new Date().toISOString();
+  const startWall = Date.now();
+  const startCpu = process.cpuUsage();
+  const runId = `llm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
   const ai = new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -717,6 +722,8 @@ Rules:
       )
     );
 
+    const completedAt = new Date().toISOString();
+    const cpuDelta = process.cpuUsage(startCpu);
     return {
       verified,
       iterationsUsed,
@@ -727,7 +734,23 @@ Rules:
       finalVerification: lastExec,
       learnedSolution,
       reusedSolutionIds,
-      completedAt: new Date().toISOString(),
+      completedAt,
+      receipt: {
+        runId,
+        mode: 'llm',
+        startedAt,
+        completedAt,
+        durationMs: Date.now() - startWall,
+        operationsCount: stepSeq,
+        memoryRssMb: Number((process.memoryUsage().rss / (1024 * 1024)).toFixed(1)),
+        cpuMs: Number(((cpuDelta.user + cpuDelta.system) / 1000).toFixed(1)),
+        primitivesAttempted: ['llm-understand', 'llm-diagnose-compose', 'sandbox-verify'],
+        primitivesSucceeded: verified ? ['llm-diagnose-compose', 'sandbox-verify'] : [],
+        failedApproaches: iterationHistory.filter((h) => h.includes('FAILED')),
+        learningLevelReached: reusedSolutionIds.length > 0 ? 3 : verified ? 2 : 1,
+        sandboxIsolated: true,
+        verified,
+      },
     };
   } finally {
     await sandbox.cleanup();

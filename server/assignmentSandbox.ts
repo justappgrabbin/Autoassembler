@@ -9,7 +9,7 @@ import type {
   SolverFile,
   SolverFileDiff,
   SolverRunnerKind,
-} from '../src/types/automind';
+} from '../src/types/automind.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

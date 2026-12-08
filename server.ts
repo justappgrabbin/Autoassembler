@@ -7,12 +7,19 @@ import {
   createIsolatedSandbox,
   inspectWorkspaceFiles,
   verifySandboxWorkspace,
-} from './server/assignmentSandbox';
+} from './server/assignmentSandbox.ts';
 import {
   runAutonomousAssignment,
   type SolverRunInput,
-} from './server/assignmentOrchestrator';
-import type { SolverFile, SolverRunnerKind } from './src/types/automind';
+} from './server/assignmentOrchestrator.ts';
+import { runHeadlessAssignment } from './server/headlessSolver.ts';
+import { runAcceptanceProofSuite } from './server/acceptanceSuite.ts';
+import { mcpHost } from './server/mcpServer.ts';
+import type {
+  EngineRuntimeMode,
+  SolverFile,
+  SolverRunnerKind,
+} from './src/types/automind.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -447,18 +454,20 @@ async function startServer() {
     }
   });
 
-  // Autonomous closed-loop Assignment Engine endpoint (NDJSON live progress stream)
+  // Autonomous closed-loop Assignment Engine endpoint (supports BOTH Headless zero-LLM & LLM modes via NDJSON stream)
   app.post('/api/solver/run', async (req, res) => {
+    const body = req.body as Partial<SolverRunInput> & { runtimeMode?: EngineRuntimeMode };
+    const runtimeMode: EngineRuntimeMode = body?.runtimeMode === 'headless' ? 'headless' : 'llm';
+
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    if (runtimeMode === 'llm' && (!apiKey || apiKey === 'MY_GEMINI_API_KEY')) {
       res.status(500).json({
         error:
-          'GEMINI_API_KEY is not configured on the server. Add your Gemini API key in Settings > Secrets and try again.',
+          'GEMINI_API_KEY is not configured on the server. Switch to Headless (No LLM) mode to run natively without an LLM, or add your Gemini API key in Settings > Secrets.',
       });
       return;
     }
 
-    const body = req.body as Partial<SolverRunInput>;
     if (!body || typeof body.assignment !== 'string' || !body.assignment.trim()) {
       res.status(400).json({ error: 'Describe the coding assignment or repair goal to run.' });
       return;
@@ -489,19 +498,28 @@ async function startServer() {
     };
 
     try {
-      const summary = await runAutonomousAssignment(
-        {
-          assignment: body.assignment,
-          files: body.files,
-          verifyMode: body.verifyMode || 'auto',
-          targetFile: body.targetFile,
-          maxIterations: body.maxIterations,
-          learnedSolutions: Array.isArray(body.learnedSolutions) ? body.learnedSolutions : [],
-        },
-        apiKey,
-        (event) => writeChunk({ type: 'step', event }),
-        controller.signal
-      );
+      const commonInput = {
+        assignment: body.assignment,
+        files: body.files,
+        verifyMode: body.verifyMode || 'auto',
+        targetFile: body.targetFile,
+        maxIterations: body.maxIterations,
+        learnedSolutions: Array.isArray(body.learnedSolutions) ? body.learnedSolutions : [],
+      };
+
+      const summary =
+        runtimeMode === 'headless'
+          ? await runHeadlessAssignment(
+              commonInput,
+              (event) => writeChunk({ type: 'step', event }),
+              controller.signal
+            )
+          : await runAutonomousAssignment(
+              commonInput,
+              apiKey!,
+              (event) => writeChunk({ type: 'step', event }),
+              controller.signal
+            );
 
       writeChunk({ type: 'complete', summary });
       res.end();
@@ -514,7 +532,7 @@ async function startServer() {
         err instanceof Error ? err.message : 'Assignment engine encountered an unexpected error.';
 
       if (status === 429) {
-        message = 'Gemini API rate limit reached (429). Wait a few seconds and retry.';
+        message = 'Gemini API rate limit reached (429). Wait a few seconds and retry, or switch to Headless (No LLM) mode.';
       } else if (status === 403) {
         message =
           'Gemini API access was denied (403). Check your API key in Settings > Secrets.';
@@ -522,6 +540,83 @@ async function startServer() {
 
       writeChunk({ type: 'error', error: message });
       res.end();
+    }
+  });
+
+  // Real 8-test Acceptance Proof Suite (runs completely without LLM inside isolated sandboxes)
+  app.post('/api/solver/acceptance', async (_req, res) => {
+    try {
+      const report = await runAcceptanceProofSuite();
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to execute acceptance proof suite.',
+      });
+    }
+  });
+
+  // MCP Server Control & Workspace Sync Endpoints
+  app.get('/api/mcp/status', (_req, res) => {
+    res.json(mcpHost.getStatus());
+  });
+
+  app.post('/api/mcp/config', (req, res) => {
+    const enabled = Boolean((req.body as { enabled?: boolean })?.enabled);
+    res.json(mcpHost.setEnabled(enabled));
+  });
+
+  app.post('/api/mcp/token/rotate', (_req, res) => {
+    res.json(mcpHost.rotateToken());
+  });
+
+  app.post('/api/mcp/sync', (req, res) => {
+    const body = req.body as { appName?: string; files?: SolverFile[] };
+    const files = Array.isArray(body?.files) ? body.files : [];
+    res.json(mcpHost.syncWorkspace(body?.appName || 'AutoMind', files));
+  });
+
+  app.get('/api/mcp/files', (_req, res) => {
+    res.json({ files: mcpHost.getSyncedFiles() });
+  });
+
+  // Real MCP JSON-RPC 2.0 HTTP Endpoint for external AI agents
+  app.post('/api/mcp', async (req, res) => {
+    if (!mcpHost.isEnabled()) {
+      res.status(503).json({
+        jsonrpc: '2.0',
+        id: (req.body as { id?: string | number | null })?.id ?? null,
+        error: {
+          code: -32000,
+          message: 'AutoMind MCP Server is currently turned OFF. Enable it in Settings > MCP Server.',
+        },
+      });
+      return;
+    }
+
+    if (!mcpHost.verifyBearerToken(req.headers.authorization)) {
+      res.status(401).json({
+        jsonrpc: '2.0',
+        id: (req.body as { id?: string | number | null })?.id ?? null,
+        error: {
+          code: -32001,
+          message: 'Unauthorized. Provide a valid Authorization: Bearer <token> header.',
+        },
+      });
+      return;
+    }
+
+    try {
+      const rpcResponse = await mcpHost.handleJsonRpc(req.body || {});
+      res.json(rpcResponse);
+    } catch (err) {
+      res.status(500).json({
+        jsonrpc: '2.0',
+        id: (req.body as { id?: string | number | null })?.id ?? null,
+        error: {
+          code: -32603,
+          message: err instanceof Error ? err.message : 'Internal MCP error',
+        },
+      });
     }
   });
 

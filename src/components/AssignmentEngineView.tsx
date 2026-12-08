@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import {
+  Activity,
   AlertCircle,
   BookOpen,
   Check,
   CheckCircle2,
   Code2,
+  Cpu,
   Download,
   FileCode2,
   FolderSync,
@@ -16,6 +18,8 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
+  Sparkles,
   Square,
   Terminal,
   Trash2,
@@ -24,6 +28,8 @@ import {
   Wrench,
 } from 'lucide-react';
 import type {
+  AcceptanceSuiteReport,
+  EngineRuntimeMode,
   LearnedSolution,
   MeshPiece,
   SolverCapability,
@@ -41,8 +47,12 @@ interface AssignmentEngineViewProps {
   appName: string;
   pieces: MeshPiece[];
   learnedSolutions: LearnedSolution[];
+  runtimeMode: EngineRuntimeMode;
+  defaultVerifyMode: SolverRunnerKind;
+  defaultMaxCycles: number;
   isImporting: boolean;
   canUndoSolverApply: boolean;
+  onChangeRuntimeMode: (mode: EngineRuntimeMode) => void;
   onSaveLearnedSolution: (solution: LearnedSolution) => Promise<void>;
   onRecordLearnedReuse: (ids: string[]) => Promise<void>;
   onDeleteLearnedSolution: (id: string) => Promise<void>;
@@ -65,7 +75,15 @@ const CAPABILITY_STEPS: Array<{ id: SolverCapability; label: string; hint: strin
   { id: 'deliver', label: 'Deliver', hint: 'Verified output' },
 ];
 
-type WorkbenchTab = 'trace' | 'files' | 'dependencies' | 'memory';
+const LEARNING_LEVEL_LABELS: Record<1 | 2 | 3 | 4 | 5, string> = {
+  1: 'L1 · Recall',
+  2: 'L2 · Recognition',
+  3: 'L3 · Generalization',
+  4: 'L4 · Composition',
+  5: 'L5 · Self-extension',
+};
+
+type WorkbenchTab = 'trace' | 'files' | 'dependencies' | 'memory' | 'proof';
 
 function piecesToSolverFiles(pieces: MeshPiece[]): SolverFile[] {
   const seen = new Set<string>();
@@ -101,8 +119,12 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
   appName,
   pieces,
   learnedSolutions,
+  runtimeMode,
+  defaultVerifyMode,
+  defaultMaxCycles,
   isImporting,
   canUndoSolverApply,
+  onChangeRuntimeMode,
   onSaveLearnedSolution,
   onRecordLearnedReuse,
   onDeleteLearnedSolution,
@@ -119,8 +141,8 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
   const [selectedPresetId, setSelectedPresetId] = useState<string>(
     pieces.length > 0 ? 'workspace' : ASSIGNMENT_PRESETS[0].id
   );
-  const [verifyMode, setVerifyMode] = useState<SolverRunnerKind>('auto');
-  const [maxIterations, setMaxIterations] = useState<number>(4);
+  const [verifyMode, setVerifyMode] = useState<SolverRunnerKind>(defaultVerifyMode);
+  const [maxIterations, setMaxIterations] = useState<number>(defaultMaxCycles);
 
   // Workbench UI state
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('trace');
@@ -141,9 +163,21 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [appliedToWorkspace, setAppliedToWorkspace] = useState(false);
 
+  // 8-Test Acceptance Proof Suite state
+  const [isRunningProof, setIsRunningProof] = useState(false);
+  const [proofReport, setProofReport] = useState<AcceptanceSuiteReport | null>(null);
+
   const abortControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const traceEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setVerifyMode(defaultVerifyMode);
+  }, [defaultVerifyMode]);
+
+  useEffect(() => {
+    setMaxIterations(defaultMaxCycles);
+  }, [defaultMaxCycles]);
 
   // Keep selectedFilePath valid
   useEffect(() => {
@@ -407,6 +441,7 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
           targetFile: verifyMode === 'run' ? selectedFilePath : undefined,
           maxIterations,
           learnedSolutions,
+          runtimeMode,
         }),
         signal: controller.signal,
       });
@@ -482,6 +517,58 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
     } finally {
       abortControllerRef.current = null;
       setIsRunning(false);
+    }
+  };
+
+  const handleRunAcceptanceSuite = async () => {
+    if (isRunningProof || isRunning) return;
+    setIsRunningProof(true);
+    setErrorMessage(null);
+    setActiveTab('proof');
+    try {
+      const response = await fetch('/api/solver/acceptance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = (await response.json().catch(() => ({}))) as AcceptanceSuiteReport & {
+        error?: string;
+      };
+      if (!response.ok) {
+        throw new Error(data.error || `Proof suite failed (HTTP ${response.status}).`);
+      }
+      setProofReport(data);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to run acceptance proof suite.'
+      );
+    } finally {
+      setIsRunningProof(false);
+    }
+  };
+
+  const handleRunAcceptanceSuite = async () => {
+    if (isRunningProof || isRunning) return;
+    setIsRunningProof(true);
+    setErrorMessage(null);
+    setActiveTab('proof');
+    try {
+      const response = await fetch('/api/solver/acceptance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = (await response.json().catch(() => ({}))) as AcceptanceSuiteReport & {
+        error?: string;
+      };
+      if (!response.ok) {
+        throw new Error(data.error || `Proof suite failed (HTTP ${response.status}).`);
+      }
+      setProofReport(data);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : 'Unable to run acceptance proof suite.'
+      );
+    } finally {
+      setIsRunningProof(false);
     }
   };
 
@@ -657,7 +744,40 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-600">
+            <div
+              role="group"
+              aria-label="Execution runtime mode"
+              className="inline-flex rounded-md border border-slate-300 bg-slate-100 p-0.5"
+            >
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => onChangeRuntimeMode('headless')}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  runtimeMode === 'headless'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Cpu className="h-3.5 w-3.5 text-teal-700" />
+                Headless (No LLM)
+              </button>
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => onChangeRuntimeMode('llm')}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                  runtimeMode === 'llm'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5 text-blue-700" />
+                With LLM
+              </button>
+            </div>
+
             <label className="inline-flex items-center gap-1.5">
               <span>Verification</span>
               <select
@@ -842,6 +962,31 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
               </button>
             </div>
           </div>
+
+          {runSummary.receipt && (
+            <div className="border-t border-black/10 pt-3 space-y-2">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono tabular-nums">
+                <span className="font-sans font-semibold text-slate-900">Execution Receipt</span>
+                <span>
+                  Mode: {runSummary.receipt.mode === 'headless' ? 'Headless (Zero LLM)' : 'With LLM'}
+                </span>
+                <span>Duration: {runSummary.receipt.durationMs}ms</span>
+                <span>CPU: {runSummary.receipt.cpuMs}ms</span>
+                <span>RSS: {runSummary.receipt.memoryRssMb} MB</span>
+                <span>Ops: {runSummary.receipt.operationsCount}</span>
+                <span>{LEARNING_LEVEL_LABELS[runSummary.receipt.learningLevelReached]}</span>
+                <span>
+                  Sandbox: {runSummary.receipt.sandboxIsolated ? 'Isolated' : 'Direct'}
+                </span>
+              </div>
+              {runSummary.receipt.failedApproaches.length > 0 && (
+                <div className="text-xs opacity-90">
+                  <span className="font-semibold">Adapted away from:</span>{' '}
+                  {runSummary.receipt.failedApproaches.join(' · ')}
+                </div>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -855,6 +1000,11 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
                 { id: 'files', label: 'Files & Diffs', count: files.length },
                 { id: 'dependencies', label: 'Dependencies', count: dependencies.length },
                 { id: 'memory', label: 'Learned Memory', count: learnedSolutions.length },
+                {
+                  id: 'proof',
+                  label: 'Proof Suite',
+                  count: proofReport ? proofReport.passedCount : 8,
+                },
               ] as const
             ).map((tab) => (
               <button
@@ -870,7 +1020,9 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
                 <span>{tab.label}</span>
                 {tab.count > 0 && (
                   <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                    {tab.count}
+                    {tab.id === 'proof' && proofReport
+                      ? `${proofReport.passedCount}/${proofReport.totalCount}`
+                      : tab.count}
                   </span>
                 )}
               </button>
@@ -1243,6 +1395,11 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-baseline gap-x-2 text-sm font-semibold text-slate-900">
                         <span>{mem.title}</span>
+                        {mem.learningLevel && (
+                          <span className="font-mono text-xs font-semibold text-blue-700">
+                            · {LEARNING_LEVEL_LABELS[mem.learningLevel]}
+                          </span>
+                        )}
                         <span className="font-mono text-xs font-normal tabular-nums text-slate-500">
                           · Reused {mem.timesReused} {mem.timesReused === 1 ? 'time' : 'times'}
                         </span>
@@ -1255,6 +1412,12 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
                         <span className="font-medium text-slate-600">Pattern:</span>{' '}
                         {mem.problemPattern}
                       </p>
+                      {mem.failedApproaches && mem.failedApproaches.length > 0 && (
+                        <p className="text-xs text-amber-800">
+                          <span className="font-medium">Avoided approaches:</span>{' '}
+                          {mem.failedApproaches.join(' · ')}
+                        </p>
+                      )}
                       <div className="text-[11px] font-mono text-slate-500">
                         {mem.tags.join(' · ')} · {mem.verificationSummary}
                       </div>
@@ -1271,6 +1434,103 @@ export const AssignmentEngineView: React.FC<AssignmentEngineViewProps> = ({
                     </button>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 5: 8-TEST ACCEPTANCE PROOF SUITE */}
+        {activeTab === 'proof' && (
+          <div className="p-4 space-y-4 min-h-[380px]">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 pb-4">
+              <div className="space-y-1 max-w-2xl">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <ShieldCheck className="h-4 w-4 text-teal-700" />
+                  <span>8-Test Self-Cultivating Acceptance Proof Suite</span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Independently proves native zero-LLM coding, learning &amp; reuse, generalization to unfamiliar code, primitive composition, isolated self-build, checkpoint recovery, measured CPU/memory efficiency, and sandbox security isolation.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                disabled={isRunningProof || isRunning}
+                onClick={handleRunAcceptanceSuite}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-md bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {isRunningProof ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Activity className="h-4 w-4" />
+                )}
+                {isRunningProof ? 'Running 8 Proofs...' : 'Run 8-Test Proof Suite'}
+              </button>
+            </div>
+
+            {!proofReport ? (
+              <div className="mx-auto max-w-lg py-10 text-center space-y-3">
+                <ShieldCheck className="mx-auto h-8 w-8 text-slate-300" />
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Execute verifiable zero-LLM acceptance benchmarks
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Click <strong>Run 8-Test Proof Suite</strong> to run real isolated Node/TypeScript sandboxes with all LLMs disabled and inspect live evidence for every acceptance requirement.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3.5 py-2.5 text-xs ${
+                    proofReport.allPassed
+                      ? 'border-teal-200 bg-teal-50/70 text-teal-900'
+                      : 'border-amber-200 bg-amber-50/70 text-amber-900'
+                  }`}
+                >
+                  <span className="font-semibold">
+                    {proofReport.allPassed
+                      ? `All ${proofReport.passedCount}/${proofReport.totalCount} acceptance proofs verified with zero LLM calls`
+                      : `${proofReport.passedCount}/${proofReport.totalCount} acceptance proofs passed`}
+                  </span>
+                  <span className="font-mono tabular-nums opacity-85">
+                    Total {proofReport.totalDurationMs}ms · {formatTime(proofReport.runAt)}
+                  </span>
+                </div>
+
+                <div className="divide-y divide-slate-200 border border-slate-200 rounded-md overflow-hidden">
+                  {proofReport.results.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="p-3.5 bg-white flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2 text-xs">
+                          <span className="font-mono tabular-nums text-slate-400">
+                            0{idx + 1}
+                          </span>
+                          <span className="font-semibold text-slate-900">{item.name}</span>
+                          <span aria-hidden="true" className="text-slate-300">
+                            ·
+                          </span>
+                          <span
+                            className={`font-semibold ${
+                              item.passed ? 'text-teal-700' : 'text-red-700'
+                            }`}
+                          >
+                            {item.passed ? 'Verified' : 'Failed'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500">{item.requirement}</p>
+                        <p className="text-xs font-mono text-slate-800 leading-relaxed break-words">
+                          {item.evidence}
+                        </p>
+                      </div>
+                      <span className="font-mono text-xs tabular-nums text-slate-500 shrink-0">
+                        {item.durationMs}ms
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
