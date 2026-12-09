@@ -1,0 +1,15 @@
+{
+  "name": "Autoassembler private workspace",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
+  "forwardPorts": [
+    3000
+  ],
+  "portsAttributes": {
+    "3000": {
+      "label": "Autoassembler Studio",
+      "onAutoForward": "openBrowser",
+      "visibility": "private"
+    }
+  },
+  "postStartCommand": "bash -lc 'umask 077; mkdir -p .automind-data; if ! curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then nohup bash ./self-host.sh > .automind-data/startup.log 2>&1 < /dev/null & fi'"
+}
