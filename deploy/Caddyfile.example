@@ -1,0 +1,15 @@
+# AutoMind Studio / Autoassembler — Caddy Automatic HTTPS Reverse Proxy Example
+# Replace automind.yourdomain.com with your own domain pointing to your server IP.
+# Copy to /etc/caddy/Caddyfile and run: sudo systemctl reload caddy
+
+automind.yourdomain.com {
+    encode zstd gzip
+
+    # Streamable HTTP MCP & NDJSON streaming routes need immediate flush
+    reverse_proxy 127.0.0.1:3000 {
+        flush_interval -1
+        header_up Host {host}
+        header_up X-Forwarded-Host {host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

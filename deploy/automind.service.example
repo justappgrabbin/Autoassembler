@@ -1,0 +1,32 @@
+# AutoMind Studio / Autoassembler — Linux systemd Service Example
+# 1. Place app in /opt/automind and create user: sudo useradd -r -m -s /usr/sbin/nologin automind
+# 2. Create data dir: sudo mkdir -p /var/lib/automind && sudo chown -R automind:automind /var/lib/automind /opt/automind
+# 3. Put your secrets in /opt/automind/.env (chmod 600, owned by automind)
+# 4. Copy to /etc/systemd/system/automind.service and run:
+#    sudo systemctl daemon-reload && sudo systemctl enable --now automind
+
+[Unit]
+Description=AutoMind Studio & Multi-Agent Autoassembler Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=automind
+Group=automind
+WorkingDirectory=/opt/automind
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+Environment=AUTOMIND_DATA_DIR=/var/lib/automind
+EnvironmentFile=-/opt/automind/.env
+ExecStart=/usr/bin/node /opt/automind/server.ts
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/automind
+
+[Install]
+WantedBy=multi-user.target

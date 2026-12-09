@@ -17,10 +17,12 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 const BIN_DIR = path.join(PROJECT_ROOT, 'node_modules', '.bin');
 const TYPES_DIR = path.join(PROJECT_ROOT, 'node_modules', '@types');
 
-const MAX_FILES = 200;
-const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
-const COMMAND_TIMEOUT_MS = 12_000;
-const MAX_OUTPUT_BYTES = 512 * 1024;
+// File count and total byte limits are disabled (0 = unlimited) by default for self-hosted/large repos.
+// Operators on constrained hosts may optionally set AUTOMIND_MAX_SANDBOX_FILES or AUTOMIND_MAX_SANDBOX_BYTES.
+const MAX_FILES = Number(process.env.AUTOMIND_MAX_SANDBOX_FILES || '0');
+const MAX_TOTAL_BYTES = Number(process.env.AUTOMIND_MAX_SANDBOX_BYTES || '0');
+const COMMAND_TIMEOUT_MS = Number(process.env.AUTOMIND_COMMAND_TIMEOUT_MS || '12000');
+const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 
 export function sanitizeRelativePath(rawPath: string): string {
   const cleaned = String(rawPath || '')
@@ -153,16 +155,18 @@ export async function createIsolatedSandbox(initialFiles: SolverFile[]): Promise
   if (!Array.isArray(initialFiles) || initialFiles.length === 0) {
     throw new Error('At least one file is required to create an execution workspace.');
   }
-  if (initialFiles.length > MAX_FILES) {
-    throw new Error(`Workspace exceeds maximum supported file count (${MAX_FILES}).`);
+  if (MAX_FILES > 0 && initialFiles.length > MAX_FILES) {
+    throw new Error(`Workspace exceeds configured file count limit (${MAX_FILES}).`);
   }
 
-  let totalBytes = 0;
-  for (const f of initialFiles) {
-    totalBytes += Buffer.byteLength(f.content || '', 'utf8');
-  }
-  if (totalBytes > MAX_TOTAL_BYTES) {
-    throw new Error('Workspace exceeds 20 MB sandbox execution limit.');
+  if (MAX_TOTAL_BYTES > 0) {
+    let totalBytes = 0;
+    for (const f of initialFiles) {
+      totalBytes += Buffer.byteLength(f.content || '', 'utf8');
+    }
+    if (totalBytes > MAX_TOTAL_BYTES) {
+      throw new Error(`Workspace exceeds configured ${MAX_TOTAL_BYTES} byte sandbox limit.`);
+    }
   }
 
   const sandboxDir = await fs.mkdtemp(path.join(os.tmpdir(), 'automind-solver-'));

@@ -936,18 +936,7 @@ export async function importPublicGitHubRepo(rawRepoUrl: string): Promise<GitHub
     );
   }
 
-  const maxZipBytes = 35 * 1024 * 1024; // 35 MB archive safety cap
-  const contentLength = Number(zipRes.headers.get('content-length') || '0');
-  if (contentLength > maxZipBytes) {
-    throw new Error(
-      'This GitHub archive is larger than 35 MB. Download the ZIP locally and upload the folders you want to translate.'
-    );
-  }
-
   const arrayBuf = await zipRes.arrayBuffer();
-  if (arrayBuf.byteLength > maxZipBytes) {
-    throw new Error('This GitHub archive exceeds the 35 MB direct import cap.');
-  }
 
   const zip = await JSZip.loadAsync(arrayBuf);
   const files: SolverFile[] = [];
@@ -986,15 +975,9 @@ export async function importPublicGitHubRepo(rawRepoUrl: string): Promise<GitHub
       continue;
     }
 
-    // Cap file count so browser stays responsive
-    if (files.length >= 400) {
-      skippedCount++;
-      continue;
-    }
-
     const text = await entry.async('string');
-    // Skip huge minified bundles (> 400 KB) or binary files containing null bytes
-    if (text.length > 400_000 || text.includes('\0')) {
+    // Skip binary files containing null bytes
+    if (text.includes('\0')) {
       skippedCount++;
       continue;
     }

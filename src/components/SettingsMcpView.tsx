@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import JSZip from 'jszip';
 import {
   Brain,
   Check,
@@ -10,10 +11,12 @@ import {
   EyeOff,
   FolderPlus,
   FolderSync,
+  HardDrive,
   KeyRound,
   Layers,
   Loader2,
   Lock,
+  Package,
   Power,
   RefreshCw,
   Server,
@@ -142,6 +145,24 @@ export const SettingsMcpView: React.FC<SettingsMcpViewProps> = ({
   const [verificationReport, setVerificationReport] =
     useState<MultiAgentVerificationReport | null>(null);
 
+  // Self-hosting runtime info & export kit customization
+  const [selfHostInfo, setSelfHostInfo] = useState<{
+    mode: string;
+    nodeVersion: string;
+    platform: string;
+    arch: string;
+    host: string;
+    port: number;
+    dataDir: string;
+    llmConfigured: boolean;
+    fixedAdminTokenConfigured: boolean;
+    mcpEnabled: boolean;
+    uptimeSec: number;
+    publicUrl: string | null;
+  } | null>(null);
+  const [selfHostDomain, setSelfHostDomain] = useState('automind.yourdomain.com');
+  const [selfHostPort, setSelfHostPort] = useState('3000');
+
   const origin =
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
   const endpointUrl = `${origin}${mcpStatus?.endpointPath || '/api/mcp'}`;
@@ -169,11 +190,12 @@ export const SettingsMcpView: React.FC<SettingsMcpViewProps> = ({
     setMcpError(null);
     try {
       const headers = authHeaders();
-      const [statusRes, wsRes, agentsRes, learnedRes] = await Promise.all([
+      const [statusRes, wsRes, agentsRes, learnedRes, selfHostRes] = await Promise.all([
         fetch(`/api/mcp/status?workspaceId=${encodeURIComponent(activeWorkspaceId)}`, { headers }),
         fetch('/api/workspaces', { headers }),
         fetch('/api/mcp/agents', { headers }),
         fetch('/api/learning/shared', { headers }),
+        fetch('/api/system/self-host', { headers }),
       ]);
 
       if (statusRes.status === 401 || statusRes.status === 403) {
@@ -197,6 +219,10 @@ export const SettingsMcpView: React.FC<SettingsMcpViewProps> = ({
       if (learnedRes.ok) {
         const learnedData = (await learnedRes.json()) as { solutions?: SharedLearnedSolution[] };
         setSharedLearned(Array.isArray(learnedData.solutions) ? learnedData.solutions : []);
+      }
+      if (selfHostRes.ok) {
+        const info = await selfHostRes.json();
+        setSelfHostInfo(info);
       }
     } catch (err) {
       setMcpError(err instanceof Error ? err.message : 'Unable to reach MCP control plane.');
@@ -1364,6 +1390,258 @@ export const SettingsMcpView: React.FC<SettingsMcpViewProps> = ({
           </div>
         </section>
       )}
+
+      {/* SECTION 6: SELF-HOSTING & PORTABLE DEPLOYMENT */}
+      <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <HardDrive className="h-4 w-4 text-slate-700" />
+              <h2 className="text-base font-semibold text-slate-900">
+                Self-Hosting &amp; Portable Deployment
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-600">
+              Run AutoMind Studio on your own Linux server, Docker host, Raspberry Pi, or laptop with zero mandatory cloud accounts or LLM API keys.
+            </p>
+          </div>
+        </div>
+
+        {selfHostInfo && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 border-t border-slate-100 font-mono text-xs text-slate-600 tabular-nums">
+            <span>Runtime: Node {selfHostInfo.nodeVersion} ({selfHostInfo.platform}/{selfHostInfo.arch})</span>
+            <span aria-hidden="true">·</span>
+            <span>Mode: {selfHostInfo.mode}</span>
+            <span aria-hidden="true">·</span>
+            <span>Data: {selfHostInfo.dataDir}</span>
+            <span aria-hidden="true">·</span>
+            <span>Admin Token Lock: {selfHostInfo.fixedAdminTokenConfigured ? 'Env Fixed' : 'Session Auto'}</span>
+            <span aria-hidden="true">·</span>
+            <span>Optional LLM: {selfHostInfo.llmConfigured ? 'Configured' : 'Headless Only'}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-2 border-t border-slate-100">
+          <label className="space-y-1 text-xs">
+            <span className="block font-medium text-slate-700">Self-Hosted Domain (for Caddy HTTPS config)</span>
+            <input
+              type="text"
+              value={selfHostDomain}
+              onChange={(e) => setSelfHostDomain(e.target.value)}
+              placeholder="automind.yourdomain.com"
+              className="w-full min-h-[42px] rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-base sm:text-xs text-slate-900"
+            />
+          </label>
+          <label className="space-y-1 text-xs">
+            <span className="block font-medium text-slate-700">Host Port</span>
+            <input
+              type="text"
+              value={selfHostPort}
+              onChange={(e) => setSelfHostPort(e.target.value.replace(/[^0-9]/g, '').slice(0, 5) || '3000')}
+              placeholder="3000"
+              className="w-full min-h-[42px] rounded-md border border-slate-300 bg-white px-3 py-1.5 font-mono text-base sm:text-xs text-slate-900"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busyAction === 'export-selfhost'}
+            onClick={async () => {
+              setBusyAction('export-selfhost');
+              setMcpError(null);
+              try {
+                const domain = selfHostDomain.trim() || 'automind.yourdomain.com';
+                const port = selfHostPort.trim() || '3000';
+                const zip = new JSZip();
+
+                zip.file(
+                  '.env.example',
+                  [
+                    `PORT=${port}`,
+                    'HOST=0.0.0.0',
+                    'NODE_ENV=production',
+                    'AUTOMIND_DATA_DIR=/data',
+                    'TRUST_PROXY=1',
+                    'MCP_ENABLED=true',
+                    'MCP_ADMIN_TOKEN=',
+                    'GEMINI_API_KEY=',
+                    `APP_URL=https://${domain}`,
+                    'CORS_ALLOWED_ORIGINS=',
+                    'VITE_DISABLE_GOOGLE_DRIVE=false',
+                    '',
+                  ].join('\n')
+                );
+
+                zip.file(
+                  'docker-compose.yml',
+                  [
+                    'services:',
+                    '  automind:',
+                    '    build:',
+                    '      context: .',
+                    '      dockerfile: Dockerfile',
+                    '    container_name: automind-autoassembler',
+                    '    restart: unless-stopped',
+                    '    ports:',
+                    `      - "\${PORT:-${port}}:3000"`,
+                    '    environment:',
+                    '      NODE_ENV: production',
+                    '      HOST: "0.0.0.0"',
+                    '      PORT: "3000"',
+                    '      AUTOMIND_DATA_DIR: /data',
+                    '      TRUST_PROXY: "${TRUST_PROXY:-1}"',
+                    '      MCP_ENABLED: "${MCP_ENABLED:-true}"',
+                    '      MCP_ADMIN_TOKEN: "${MCP_ADMIN_TOKEN:-}"',
+                    '      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"',
+                    '      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"',
+                    `      APP_URL: "\${APP_URL:-https://${domain}}"`,
+                    '    volumes:',
+                    '      - automind_data:/data',
+                    '    security_opt:',
+                    '      - no-new-privileges:true',
+                    '',
+                    'volumes:',
+                    '  automind_data:',
+                    '',
+                  ].join('\n')
+                );
+
+                zip.file(
+                  'deploy/Caddyfile',
+                  [
+                    `${domain} {`,
+                    '    encode zstd gzip',
+                    `    reverse_proxy 127.0.0.1:${port} {`,
+                    '        flush_interval -1',
+                    '        header_up Host {host}',
+                    '        header_up X-Forwarded-Host {host}',
+                    '        header_up X-Forwarded-Proto {scheme}',
+                    '    }',
+                    '}',
+                    '',
+                  ].join('\n')
+                );
+
+                zip.file(
+                  'README-SELF-HOST.txt',
+                  [
+                    'AutoMind Studio / Autoassembler — Self-Host Quickstart',
+                    '',
+                    '1. Docker Compose (recommended):',
+                    '   cp .env.example .env',
+                    '   # Set a strong MCP_ADMIN_TOKEN inside .env',
+                    '   docker compose up -d --build',
+                    '',
+                    '2. Bare-Metal Linux / macOS (Node.js 22+):',
+                    '   chmod +x self-host.sh && ./self-host.sh',
+                    '',
+                    `3. Automatic HTTPS: Copy deploy/Caddyfile to /etc/caddy/Caddyfile for https://${domain}`,
+                    `4. MCP Streamable HTTP endpoint: https://${domain}/api/mcp`,
+                    '',
+                  ].join('\n')
+                );
+
+                const blob = await zip.generateAsync({ type: 'blob' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `automind-selfhost-kit-${domain.replace(/[^a-zA-Z0-9.-]/g, '_')}.zip`;
+                a.click();
+                URL.revokeObjectURL(url);
+              } catch (err) {
+                setMcpError(err instanceof Error ? err.message : 'Failed to build self-host bundle.');
+              } finally {
+                setBusyAction(null);
+              }
+            }}
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <Package className="h-3.5 w-3.5" />
+            Download Self-Host Config Kit (.zip)
+          </button>
+
+          {adminToken && (
+            <button
+              type="button"
+              disabled={busyAction === 'backup'}
+              onClick={async () => {
+                setBusyAction('backup');
+                setMcpError(null);
+                try {
+                  const res = await fetch('/api/system/backup', { headers: authHeaders() });
+                  if (!res.ok) throw new Error('Could not export server backup.');
+                  const blob = await res.blob();
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `automind-selfhost-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                } catch (err) {
+                  setMcpError(err instanceof Error ? err.message : 'Backup download failed.');
+                } finally {
+                  setBusyAction(null);
+                }
+              }}
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Download Server Data Backup (.json)
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 pt-2 border-t border-slate-100">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-800">Docker Compose (1-Command)</span>
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopy(
+                    'docker-cmd',
+                    `cp .env.example .env && docker compose up -d --build`
+                  )
+                }
+                className="inline-flex min-h-[32px] items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+              >
+                {copiedField === 'docker-cmd' ? (
+                  <Check className="h-3.5 w-3.5 text-teal-700" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                {copiedField === 'docker-cmd' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <pre className="overflow-x-auto rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800">
+              {`cp .env.example .env\n# Set MCP_ADMIN_TOKEN in .env\ndocker compose up -d --build`}
+            </pre>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-800">Bare-Metal Linux / macOS (Node 22+)</span>
+              <button
+                type="button"
+                onClick={() => handleCopy('bare-cmd', `chmod +x self-host.sh && ./self-host.sh`)}
+                className="inline-flex min-h-[32px] items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-50"
+              >
+                {copiedField === 'bare-cmd' ? (
+                  <Check className="h-3.5 w-3.5 text-teal-700" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+                {copiedField === 'bare-cmd' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <pre className="overflow-x-auto rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800">
+              {`chmod +x self-host.sh\n./self-host.sh`}
+            </pre>
+          </div>
+        </div>
+      </section>
     </div>
   );
 };

@@ -7,6 +7,7 @@ import {
   Languages,
   Layers,
   LayoutGrid,
+  ListChecks,
   LogOut,
   Menu,
   MessageSquare,
@@ -92,9 +93,11 @@ import { ChangeRequestsView } from './components/ChangeRequestsView';
 import { AssignmentEngineView } from './components/AssignmentEngineView';
 import { SettingsMcpView } from './components/SettingsMcpView';
 import { RepoTranslatorView } from './components/RepoTranslatorView';
+import { PlannerView } from './components/PlannerView';
 
 type ActiveSection =
   | 'locator'
+  | 'planner'
   | 'assembler'
   | 'solver'
   | 'test'
@@ -111,6 +114,7 @@ interface FolderCrumb {
 
 const SECTION_LABELS: Record<ActiveSection, string> = {
   locator: 'Drive Locator',
+  planner: 'Mission Planner',
   assembler: 'Mesh Assembler',
   solver: 'Assignment Engine',
   test: 'Test Runner',
@@ -248,6 +252,7 @@ function sanitizeChangeRequests(raw: unknown): ChangeRequestThread[] {
 function isValidSection(val: unknown): val is ActiveSection {
   return (
     val === 'locator' ||
+    val === 'planner' ||
     val === 'assembler' ||
     val === 'solver' ||
     val === 'test' ||
@@ -2020,6 +2025,7 @@ export default function ${componentName}() {
     count?: number;
   }> = [
     { id: 'locator', label: 'Drive Locator', shortLabel: 'Drive', icon: HardDrive },
+    { id: 'planner', label: 'Mission Planner', shortLabel: 'Plan', icon: ListChecks },
     {
       id: 'assembler',
       label: 'Mesh Assembler',
@@ -2332,6 +2338,21 @@ export default function ${componentName}() {
               onGoToAssembler={() => setSection('assembler')}
               onOpenClearModal={() => setSaveClearModalMode('clear')}
               assembledCount={pieces.length}
+            />
+          )}
+
+          {section === 'planner' && (
+            <PlannerView
+              appName={appName}
+              pieces={pieces}
+              runtimeMode={runtimeSettings.runtimeMode}
+              adminToken={studioAdminToken}
+              activeWorkspaceId={activeMcpWorkspaceId}
+              onChangeRuntimeMode={handleChangeRuntimeMode}
+              onApplyUpdatedFiles={handleApplyVerifiedFilesToWorkspace}
+              onGoToAssembler={() => setSection('assembler')}
+              onGoToSettings={() => setSection('settings')}
+              onGoToLocator={() => setSection('locator')}
             />
           )}
 

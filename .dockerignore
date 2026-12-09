@@ -1,0 +1,12 @@
+node_modules
+dist
+.automind-data
+.env
+.env.local
+.env.*.local
+.git
+.gitignore
+*.log
+.DS_Store
+tmp
+/tmp

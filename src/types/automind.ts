@@ -539,6 +539,7 @@ export interface PersistedWorkspaceSnapshot {
   customKeywordsText: string;
   lastSection:
     | 'locator'
+    | 'planner'
     | 'assembler'
     | 'solver'
     | 'test'
@@ -601,4 +602,79 @@ export interface PendingDriveWrite {
     | 'quantized-html'
     | 'workspace-snapshot';
 }
+
+export type PlannerRoleKind =
+  | 'architect'
+  | 'builder'
+  | 'ui'
+  | 'translator'
+  | 'verifier'
+  | 'quantizer'
+  | 'custom';
+
+export type PlannerAssigneeType = 'headless' | 'agent' | 'human';
+
+export interface PlannerRole {
+  id: string;
+  name: string;
+  kind: PlannerRoleKind;
+  assigneeType: PlannerAssigneeType;
+  agentId?: string;
+  agentName: string;
+  responsibilities: string;
+  maxConcurrentDuties: number;
+}
+
+export type DutyStatus = 'pending' | 'dispatched' | 'in-progress' | 'verified' | 'failed';
+
+export type DutyActionKind =
+  | 'inspect'
+  | 'translate'
+  | 'repair'
+  | 'test'
+  | 'assemble-prep'
+  | 'custom';
+
+export interface PlannedDuty {
+  id: string;
+  order: number;
+  title: string;
+  description: string;
+  roleId: string;
+  roleName: string;
+  assigneeType: PlannerAssigneeType;
+  agentId?: string;
+  assigneeName: string;
+  actionKind: DutyActionKind;
+  targetFiles: string[];
+  dependsOn: string[];
+  priority: 'high' | 'normal' | 'low';
+  status: DutyStatus;
+  outsourcedWorkspaceId?: string;
+  outputSummary?: string;
+  verifiedReceiptId?: string;
+  dispatchedAt?: string;
+  completedAt?: string;
+}
+
+export interface MissionPlan {
+  id: string;
+  workspaceId: string;
+  title: string;
+  goal: string;
+  modeUsed: EngineRuntimeMode;
+  phase: 'planning' | 'outsourcing' | 'ready-for-assembly';
+  createdAt: string;
+  updatedAt: string;
+  roles: PlannerRole[];
+  duties: PlannedDuty[];
+  assemblyReadiness: {
+    totalDuties: number;
+    verifiedDuties: number;
+    dispatchedDuties: number;
+    readyForAssembly: boolean;
+    blockingDutyIds: string[];
+  };
+}
+
 

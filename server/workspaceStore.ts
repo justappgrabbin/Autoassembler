@@ -106,8 +106,10 @@ export interface AuthenticatedAgent {
 
 const DEFAULT_STUDIO_WORKSPACE_ID = 'ws_studio';
 const STUDIO_ADMIN_AGENT_ID = 'agent_studio_admin';
-const MAX_SINGLE_FILE_BYTES = 8 * 1024 * 1024; // 8 MB per file (explicit error, never silent truncation)
-const MAX_WORKSPACE_TOTAL_BYTES = 120 * 1024 * 1024; // 120 MB per workspace (explicit error, never silent truncation)
+// Unlimited by default (0 = no cap) and zero silent truncation.
+// Self-hosted operators may optionally set AUTOMIND_MAX_FILE_BYTES or AUTOMIND_MAX_WORKSPACE_BYTES.
+const MAX_SINGLE_FILE_BYTES = Number(process.env.AUTOMIND_MAX_FILE_BYTES || '0');
+const MAX_WORKSPACE_TOTAL_BYTES = Number(process.env.AUTOMIND_MAX_WORKSPACE_BYTES || '0');
 const WORKSPACE_ID_REGEX = /^[a-zA-Z0-9_-]{3,64}$/;
 
 function sha256Hex(value: string): string {
@@ -138,15 +140,15 @@ function validateAndCleanFiles(files: SolverFile[]): SolverFile[] {
     const safePath = sanitizeRelativePath(String(f.path || ''));
     const content = typeof f.content === 'string' ? f.content : '';
     const bytes = Buffer.byteLength(content, 'utf8');
-    if (bytes > MAX_SINGLE_FILE_BYTES) {
+    if (MAX_SINGLE_FILE_BYTES > 0 && bytes > MAX_SINGLE_FILE_BYTES) {
       throw new WorkspaceLimitError(
-        `File "${safePath}" (${bytes} bytes) exceeds the ${MAX_SINGLE_FILE_BYTES} byte per-file limit. Refusing silent truncation.`
+        `File "${safePath}" (${bytes} bytes) exceeds the configured ${MAX_SINGLE_FILE_BYTES} byte per-file limit. Refusing silent truncation.`
       );
     }
     totalBytes += bytes;
-    if (totalBytes > MAX_WORKSPACE_TOTAL_BYTES) {
+    if (MAX_WORKSPACE_TOTAL_BYTES > 0 && totalBytes > MAX_WORKSPACE_TOTAL_BYTES) {
       throw new WorkspaceLimitError(
-        `Workspace payload exceeds the ${MAX_WORKSPACE_TOTAL_BYTES} byte total limit. Refusing silent file truncation.`
+        `Workspace payload exceeds the configured ${MAX_WORKSPACE_TOTAL_BYTES} byte total limit. Refusing silent file truncation.`
       );
     }
     if (seen.has(safePath)) {
@@ -184,7 +186,10 @@ export class PersistentWorkspaceStore {
   private adminToken: string;
 
   constructor(dataDir?: string) {
-    this.dataDir = path.resolve(dataDir || path.join(process.cwd(), '.automind-data'));
+    const envDataDir = (process.env.AUTOMIND_DATA_DIR || '').trim();
+    this.dataDir = path.resolve(
+      dataDir || envDataDir || path.join(process.cwd(), '.automind-data')
+    );
     this.workspacesDir = path.join(this.dataDir, 'workspaces');
     this.agentsFile = path.join(this.dataDir, 'agents.json');
     this.learnedFile = path.join(this.dataDir, 'learned-solutions.json');
@@ -194,6 +199,26 @@ export class PersistentWorkspaceStore {
       envToken.length >= 16 ? envToken : `am_admin_${crypto.randomBytes(24).toString('hex')}`;
 
     this.loadSyncOnBoot();
+  }
+
+  getDataDir(): string {
+    return this.dataDir;
+  }
+
+  exportBackupSnapshot(): {
+    exportedAt: string;
+    version: number;
+    workspaces: StoredWorkspace[];
+    learnedSolutions: SharedLearnedSolution[];
+    agents: AgentCredentialSummary[];
+  } {
+    return {
+      exportedAt: new Date().toISOString(),
+      version: 1,
+      workspaces: Array.from(this.workspaces.values()),
+      learnedSolutions: this.listVerifiedLearnedSolutions(),
+      agents: this.listAgents(),
+    };
   }
 
   private resolveWorkspaceFilePath(workspaceId: string): string {
@@ -760,9 +785,9 @@ export class PersistentWorkspaceStore {
       const safePath = sanitizeRelativePath(input.path);
       const content = typeof input.content === 'string' ? input.content : '';
       const bytes = Buffer.byteLength(content, 'utf8');
-      if (bytes > MAX_SINGLE_FILE_BYTES) {
+      if (MAX_SINGLE_FILE_BYTES > 0 && bytes > MAX_SINGLE_FILE_BYTES) {
         throw new WorkspaceLimitError(
-          `File "${safePath}" exceeds the ${MAX_SINGLE_FILE_BYTES} byte limit.`
+          `File "${safePath}" exceeds the configured ${MAX_SINGLE_FILE_BYTES} byte limit.`
         );
       }
 
@@ -775,9 +800,9 @@ export class PersistentWorkspaceStore {
         nextFiles.push({ path: safePath, content });
       }
 
-      if (computeTotalBytes(nextFiles) > MAX_WORKSPACE_TOTAL_BYTES) {
+      if (MAX_WORKSPACE_TOTAL_BYTES > 0 && computeTotalBytes(nextFiles) > MAX_WORKSPACE_TOTAL_BYTES) {
         throw new WorkspaceLimitError(
-          `Workspace "${ws.id}" would exceed the ${MAX_WORKSPACE_TOTAL_BYTES} byte limit.`
+          `Workspace "${ws.id}" would exceed the configured ${MAX_WORKSPACE_TOTAL_BYTES} byte limit.`
         );
       }
 

@@ -29,9 +29,12 @@ import {
   importPublicGitHubRepo,
   translateSingleFile,
 } from './server/repoTranslator.ts';
+import { missionPlanner } from './server/plannerEngine.ts';
 import type {
   AgentScope,
   EngineRuntimeMode,
+  MissionPlan,
+  PlannerRole,
   SolverFile,
   SolverRunnerKind,
   TranslationScope,
@@ -41,7 +44,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const HOST = (process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
 const IS_PROD = process.env.NODE_ENV === 'production';
+const TRUST_PROXY_RAW = (process.env.TRUST_PROXY ?? '1').trim().toLowerCase();
+const CORS_ALLOWED_ORIGINS = (process.env.CORS_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter((s) => s.length > 0 && s !== '*');
 
 interface PieceSummaryInput {
   id: string;
@@ -98,7 +107,7 @@ function formatWorkspaceContext(body: RequestChatBody): string {
   const navItems = Array.isArray(workspace?.navItems) ? workspace.navItems : [];
   const screenLinks = Array.isArray(workspace?.screenLinks) ? workspace.screenLinks : [];
 
-  const pieceIndexLines = pieces.slice(0, 120).map((p) => {
+  const pieceIndexLines = pieces.map((p) => {
     const sizeKb = (Math.max(0, p.byteSize || 0) / 1024).toFixed(1);
     return `- id="${p.id}" name="${p.name}" role=${p.role} layer=${p.layer} included=${p.included} size=${sizeKb}KB`;
   });
@@ -312,10 +321,47 @@ Rules for generating workspace actions:
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '50mb' }));
+  app.disable('x-powered-by');
+  if (TRUST_PROXY_RAW === 'false' || TRUST_PROXY_RAW === '0') {
+    app.set('trust proxy', false);
+  } else if (TRUST_PROXY_RAW === 'true') {
+    app.set('trust proxy', true);
+  } else {
+    const hops = Number(TRUST_PROXY_RAW);
+    app.set('trust proxy', Number.isFinite(hops) && hops > 0 ? hops : 1);
+  }
+
+  // Strict origin-allowlist CORS for self-hosted cross-origin MCP clients (never wildcard *)
+  if (CORS_ALLOWED_ORIGINS.length > 0) {
+    const allowedSet = new Set(CORS_ALLOWED_ORIGINS);
+    app.use('/api', (req, res, next) => {
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      if (origin && allowedSet.has(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Authorization, Content-Type, Accept, mcp-session-id, X-AutoMind-Studio'
+        );
+        res.setHeader('Access-Control-Expose-Headers', 'mcp-session-id');
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+      next();
+    });
+  }
+
+  app.use(express.json({ limit: process.env.MAX_JSON_BODY_LIMIT || '1gb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      mode: IS_PROD ? 'production' : 'development',
+      uptimeSec: Math.round(process.uptime()),
+    });
   });
 
   app.post('/api/requests/chat', async (req, res) => {
@@ -934,6 +980,137 @@ async function startServer() {
     }
   });
 
+  // Protected Pre-Assembly Mission Planner & Duty Outsourcing Endpoints
+  app.get('/api/workspaces/:workspaceId/plan', requireAgentAuth('read'), (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const plan = missionPlanner.getPlanForAgent(agent, req.params.workspaceId);
+      res.json({ workspaceId: req.params.workspaceId, plan });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.post('/api/workspaces/:workspaceId/plan/generate', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = req.body as {
+        goal?: string;
+        runtimeMode?: EngineRuntimeMode;
+        customRoles?: PlannerRole[];
+        filesOverride?: SolverFile[];
+      };
+      const runtimeMode: EngineRuntimeMode =
+        body?.runtimeMode === 'llm' ? 'llm' : 'headless';
+      const plan = await missionPlanner.generatePlan(agent, req.params.workspaceId, {
+        goal: String(body?.goal || ''),
+        runtimeMode,
+        customRoles: Array.isArray(body?.customRoles) ? body.customRoles : undefined,
+        filesOverride: Array.isArray(body?.filesOverride) ? body.filesOverride : undefined,
+        apiKey: process.env.GEMINI_API_KEY,
+      });
+      res.status(201).json({ plan });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.put('/api/workspaces/:workspaceId/plan', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = req.body as { plan?: MissionPlan };
+      if (!body?.plan || typeof body.plan !== 'object') {
+        res.status(400).json({ error: 'Provide a valid plan payload to save.' });
+        return;
+      }
+      const saved = await missionPlanner.savePlan(agent, req.params.workspaceId, body.plan);
+      res.json({ plan: saved });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.post(
+    '/api/workspaces/:workspaceId/plan/duties/:dutyId/dispatch',
+    requireAgentAuth('execute'),
+    async (req, res) => {
+      try {
+        const agent = (req as AuthedRequest).agent!;
+        const body = req.body as {
+          executeLocally?: boolean;
+          runtimeMode?: EngineRuntimeMode;
+        };
+        const result = await missionPlanner.dispatchDuty(
+          agent,
+          req.params.workspaceId,
+          req.params.dutyId,
+          {
+            executeLocally: Boolean(body?.executeLocally),
+            runtimeMode: body?.runtimeMode === 'llm' ? 'llm' : 'headless',
+            apiKey: process.env.GEMINI_API_KEY,
+          }
+        );
+        res.json(result);
+      } catch (err) {
+        sendStoreError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/plan/duties/:dutyId/complete',
+    requireAgentAuth('write'),
+    async (req, res) => {
+      try {
+        const agent = (req as AuthedRequest).agent!;
+        const body = req.body as {
+          status?: 'verified' | 'failed';
+          outputSummary?: string;
+          verifiedReceiptId?: string;
+        };
+        const status = body?.status === 'failed' ? 'failed' : 'verified';
+        const result = await missionPlanner.completeDuty(
+          agent,
+          req.params.workspaceId,
+          req.params.dutyId,
+          {
+            status,
+            outputSummary: String(body?.outputSummary || ''),
+            verifiedReceiptId:
+              typeof body?.verifiedReceiptId === 'string' && body.verifiedReceiptId.trim()
+                ? body.verifiedReceiptId.trim()
+                : undefined,
+          }
+        );
+        res.json(result);
+      } catch (err) {
+        sendStoreError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/plan/dispatch-all',
+    requireAgentAuth('execute'),
+    async (req, res) => {
+      try {
+        const agent = (req as AuthedRequest).agent!;
+        const body = req.body as {
+          executeLocally?: boolean;
+          runtimeMode?: EngineRuntimeMode;
+        };
+        const result = await missionPlanner.dispatchAllReadyDuties(agent, req.params.workspaceId, {
+          executeLocally: Boolean(body?.executeLocally),
+          runtimeMode: body?.runtimeMode === 'llm' ? 'llm' : 'headless',
+          apiKey: process.env.GEMINI_API_KEY,
+        });
+        res.json(result);
+      } catch (err) {
+        sendStoreError(res, err);
+      }
+    }
+  );
+
   // Protected Shared Verified Learning Endpoint
   app.get('/api/learning/shared', requireAgentAuth('learn'), (_req, res) => {
     res.json({ solutions: workspaceStore.listVerifiedLearnedSolutions() });
@@ -1044,6 +1221,42 @@ async function startServer() {
     }
   });
 
+  // Protected Self-Hosting Runtime Diagnostics & Sanitized Backup Export
+  app.get('/api/system/self-host', requireAgentAuth('admin'), (_req, res) => {
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    const llmConfigured = Boolean(apiKey && apiKey !== 'MY_GEMINI_API_KEY');
+    const rawPublicUrl = (process.env.APP_URL || '').trim();
+    const publicUrl =
+      rawPublicUrl && rawPublicUrl !== 'MY_APP_URL' ? rawPublicUrl : null;
+
+    res.json({
+      mode: IS_PROD ? 'production' : 'development',
+      nodeVersion: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      host: HOST,
+      port: PORT,
+      dataDir: workspaceStore.getDataDir(),
+      llmConfigured,
+      fixedAdminTokenConfigured: workspaceStore.hasFixedEnvAdminToken(),
+      mcpEnabled: mcpHost.isEnabled(),
+      corsAllowedOrigins: CORS_ALLOWED_ORIGINS,
+      trustProxy: TRUST_PROXY_RAW,
+      uptimeSec: Math.round(process.uptime()),
+      publicUrl,
+    });
+  });
+
+  app.get('/api/system/backup', requireAgentAuth('admin'), (_req, res) => {
+    const snapshot = workspaceStore.exportBackupSnapshot();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="automind-selfhost-backup-${new Date().toISOString().slice(0, 10)}.json"`
+    );
+    res.json(snapshot);
+  });
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -1059,9 +1272,23 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`AutoMind Studio server running on http://0.0.0.0:${PORT}`);
+  const httpServer = app.listen(PORT, HOST, () => {
+    console.log(
+      `AutoMind Studio server running on http://${HOST}:${PORT} (${IS_PROD ? 'production' : 'development'} · data: ${workspaceStore.getDataDir()})`
+    );
   });
+
+  const gracefulShutdown = (signal: string) => {
+    console.log(`Received ${signal}. Closing AutoMind Studio server cleanly...`);
+    mcpHost.setEnabled(false);
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

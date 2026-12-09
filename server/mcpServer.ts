@@ -18,6 +18,7 @@ import {
 import { runHeadlessAssignment } from './headlessSolver.ts';
 import { runAcceptanceProofSuite } from './acceptanceSuite.ts';
 import { translateSingleFile } from './repoTranslator.ts';
+import { missionPlanner } from './plannerEngine.ts';
 import {
   type AuthenticatedAgent,
   ForbiddenError,
@@ -116,6 +117,21 @@ const MCP_TOOL_DIRECTORY: McpToolSummary[] = [
     name: 'workspace_acceptance_suite',
     description:
       'Execute the 8-test zero-LLM acceptance proof suite (Native coding, Learning, Generalization, Composition, Self-build, Recovery, Efficiency, Security).',
+  },
+  {
+    name: 'plan_get',
+    description:
+      'Inspect the pre-assembly mission plan, roles, ordered steps/duties, and assembly readiness for a resolved workspaceId.',
+  },
+  {
+    name: 'plan_claim_duty',
+    description:
+      'Claim an outsourced pre-assembly duty whose upstream dependencies are verified so this agent can execute it.',
+  },
+  {
+    name: 'plan_complete_duty',
+    description:
+      'Submit the completion result (verified or failed) and optional execution receipt ID for an outsourced pre-assembly duty.',
   },
 ];
 
@@ -940,6 +956,100 @@ class AutoMindMcpHost {
           workspaceStore.assertScope(agent, 'execute');
           const report = await runAcceptanceProofSuite();
           return formatToolResult(report);
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 18. plan_get
+    server.registerTool(
+      'plan_get',
+      {
+        description:
+          'Read the pre-assembly mission plan, assigned roles, ordered steps/duties, and readiness state for a workspaceId.',
+        inputSchema: {
+          workspaceId: z
+            .string()
+            .optional()
+            .describe('Target workspace ID (defaults to selected).'),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          const wsId = resolveWorkspaceId(args.workspaceId);
+          const plan = missionPlanner.getPlanForAgent(agent, wsId);
+          return formatToolResult({
+            workspaceId: wsId,
+            hasPlan: Boolean(plan),
+            plan,
+          });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 19. plan_claim_duty
+    server.registerTool(
+      'plan_claim_duty',
+      {
+        description:
+          'Claim an unblocked pre-assembly duty assigned or outsourced to your agent inside a workspace.',
+        inputSchema: {
+          workspaceId: z
+            .string()
+            .optional()
+            .describe('Target workspace ID (defaults to selected).'),
+          dutyId: z.string().min(3).describe('The ID of the duty to claim.'),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          const wsId = resolveWorkspaceId(args.workspaceId);
+          const result = await missionPlanner.claimDuty(agent, wsId, args.dutyId);
+          return formatToolResult({ ok: true, workspaceId: wsId, ...result });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 20. plan_complete_duty
+    server.registerTool(
+      'plan_complete_duty',
+      {
+        description:
+          'Mark a pre-assembly duty as verified or failed with a concise outcome summary and optional receipt ID.',
+        inputSchema: {
+          workspaceId: z
+            .string()
+            .optional()
+            .describe('Target workspace ID (defaults to selected).'),
+          dutyId: z.string().min(3).describe('The ID of the duty to complete.'),
+          status: z.enum(['verified', 'failed']).describe('Outcome status for the duty.'),
+          outputSummary: z
+            .string()
+            .min(1)
+            .describe('Summary of what was produced, repaired, translated, or verified.'),
+          verifiedReceiptId: z
+            .string()
+            .optional()
+            .describe('Optional sandbox or assignment verification receipt ID.'),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          const wsId = resolveWorkspaceId(args.workspaceId);
+          const result = await missionPlanner.completeDuty(agent, wsId, args.dutyId, {
+            status: args.status,
+            outputSummary: args.outputSummary,
+            verifiedReceiptId: args.verifiedReceiptId,
+          });
+          return formatToolResult({ ok: true, workspaceId: wsId, ...result });
         } catch (err) {
           return formatToolError(err);
         }
