@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   CheckCircle2,
+  Code2,
   Cpu,
+  GitBranch,
   HardDrive,
   Languages,
   Layers,
@@ -12,8 +14,11 @@ import {
   Menu,
   MessageSquare,
   Play,
+  Redo2,
   Settings,
+  ShieldCheck,
   Terminal,
+  Undo2,
   X,
 } from 'lucide-react';
 import {
@@ -94,12 +99,18 @@ import { AssignmentEngineView } from './components/AssignmentEngineView';
 import { SettingsMcpView } from './components/SettingsMcpView';
 import { RepoTranslatorView } from './components/RepoTranslatorView';
 import { PlannerView } from './components/PlannerView';
+import { ResearchGrabberView } from './components/ResearchGrabberView';
+import { CodeStudioView } from './components/CodeStudioView';
+import { CapabilitiesView } from './components/CapabilitiesView';
 
 type ActiveSection =
   | 'locator'
+  | 'research'
   | 'planner'
+  | 'studio'
   | 'assembler'
   | 'solver'
+  | 'capabilities'
   | 'test'
   | 'requests'
   | 'quantizer'
@@ -112,11 +123,22 @@ interface FolderCrumb {
   name: string;
 }
 
+interface WorkspaceHistoryEntry {
+  label: string;
+  appName: string;
+  pieces: MeshPiece[];
+  customEdges: MeshEdge[];
+  customSuggestedLayout: SuggestedLayoutConfig | null;
+}
+
 const SECTION_LABELS: Record<ActiveSection, string> = {
   locator: 'Drive Locator',
+  research: 'GitHub & arXiv',
   planner: 'Mission Planner',
+  studio: 'Code Studio',
   assembler: 'Mesh Assembler',
   solver: 'Assignment Engine',
+  capabilities: 'Core Capabilities',
   test: 'Test Runner',
   requests: 'Change Requests',
   quantizer: 'App Quantizer',
@@ -252,9 +274,12 @@ function sanitizeChangeRequests(raw: unknown): ChangeRequestThread[] {
 function isValidSection(val: unknown): val is ActiveSection {
   return (
     val === 'locator' ||
+    val === 'research' ||
     val === 'planner' ||
+    val === 'studio' ||
     val === 'assembler' ||
     val === 'solver' ||
+    val === 'capabilities' ||
     val === 'test' ||
     val === 'requests' ||
     val === 'quantizer' ||
@@ -310,6 +335,10 @@ export default function App() {
     customSuggestedLayout: SuggestedLayoutConfig | null;
     customEdges: MeshEdge[];
   } | null>(null);
+
+  // Global Workspace Undo / Redo history stack
+  const [workspaceUndoStack, setWorkspaceUndoStack] = useState<WorkspaceHistoryEntry[]>([]);
+  const [workspaceRedoStack, setWorkspaceRedoStack] = useState<WorkspaceHistoryEntry[]>([]);
 
   // Assignment Engine Learned Memory, Runtime Settings & undo state
   const [learnedSolutions, setLearnedSolutions] = useState<LearnedSolution[]>([]);
@@ -371,6 +400,84 @@ export default function App() {
       setStatusNotice((curr) => (curr === message ? null : curr));
     }, 5000);
   }, []);
+
+  const pushWorkspaceHistory = useCallback(
+    (label: string) => {
+      const snapshot: WorkspaceHistoryEntry = {
+        label,
+        appName,
+        pieces: pieces.map((p) => ({ ...p })),
+        customEdges: customEdges.map((e) => ({ ...e })),
+        customSuggestedLayout,
+      };
+      setWorkspaceUndoStack((prev) => [...prev.slice(-29), snapshot]);
+      setWorkspaceRedoStack([]);
+    },
+    [appName, customEdges, customSuggestedLayout, pieces]
+  );
+
+  const handleWorkspaceUndo = useCallback(() => {
+    if (workspaceUndoStack.length === 0) return;
+    const prevEntry = workspaceUndoStack[workspaceUndoStack.length - 1];
+    const currentEntry: WorkspaceHistoryEntry = {
+      label: prevEntry.label,
+      appName,
+      pieces: pieces.map((p) => ({ ...p })),
+      customEdges: customEdges.map((e) => ({ ...e })),
+      customSuggestedLayout,
+    };
+    setWorkspaceUndoStack((stack) => stack.slice(0, -1));
+    setWorkspaceRedoStack((stack) => [currentEntry, ...stack.slice(0, 29)]);
+    setAppName(prevEntry.appName);
+    setPieces(prevEntry.pieces);
+    setCustomEdges(prevEntry.customEdges);
+    setCustomSuggestedLayout(prevEntry.customSuggestedLayout);
+    showNotice(`Undid: ${prevEntry.label}`);
+  }, [appName, customEdges, customSuggestedLayout, pieces, showNotice, workspaceUndoStack]);
+
+  const handleWorkspaceRedo = useCallback(() => {
+    if (workspaceRedoStack.length === 0) return;
+    const nextEntry = workspaceRedoStack[0];
+    const currentEntry: WorkspaceHistoryEntry = {
+      label: nextEntry.label,
+      appName,
+      pieces: pieces.map((p) => ({ ...p })),
+      customEdges: customEdges.map((e) => ({ ...e })),
+      customSuggestedLayout,
+    };
+    setWorkspaceRedoStack((stack) => stack.slice(1));
+    setWorkspaceUndoStack((stack) => [...stack.slice(-29), currentEntry]);
+    setAppName(nextEntry.appName);
+    setPieces(nextEntry.pieces);
+    setCustomEdges(nextEntry.customEdges);
+    setCustomSuggestedLayout(nextEntry.customSuggestedLayout);
+    showNotice(`Redid: ${nextEntry.label}`);
+  }, [appName, customEdges, customSuggestedLayout, pieces, showNotice, workspaceRedoStack]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      if (e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (workspaceUndoStack.length > 0) {
+          e.preventDefault();
+          handleWorkspaceUndo();
+        }
+      } else if ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y') {
+        if (workspaceRedoStack.length > 0) {
+          e.preventDefault();
+          handleWorkspaceRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleWorkspaceRedo, handleWorkspaceUndo, workspaceRedoStack.length, workspaceUndoStack.length]);
 
   const handleAuthExpiry = useCallback(() => {
     setAccessToken(null);
@@ -560,6 +667,7 @@ export default function App() {
             snapshot.lastSection === 'requests' ||
             snapshot.lastSection === 'settings' ||
             snapshot.lastSection === 'solver' ||
+            snapshot.lastSection === 'capabilities' ||
             snapshot.lastSection === 'translator'
           ) {
             setSection(snapshot.lastSection);
@@ -1047,6 +1155,8 @@ export default function App() {
   };
 
   const handleUpdatePieceContent = (id: string, content: string) => {
+    const target = pieces.find((p) => p.id === id);
+    pushWorkspaceHistory(`Edit ${target?.normalizedPath || target?.name || 'file'}`);
     setPieces((prev) =>
       prev.map((p) => {
         if (p.id !== id) return p;
@@ -1064,12 +1174,15 @@ export default function App() {
   };
 
   const handleRemovePiece = (id: string) => {
+    const target = pieces.find((p) => p.id === id);
+    pushWorkspaceHistory(`Delete ${target?.normalizedPath || target?.name || 'file'}`);
     setPieces((prev) => layoutPiecesOnCanvas(prev.filter((p) => p.id !== id)));
     setCustomEdges((prev) => prev.filter((e) => e.fromId !== id && e.toId !== id));
   };
 
   const handleRemovePiecesBatch = (ids: string[]) => {
     if (ids.length === 0) return;
+    pushWorkspaceHistory(`Remove ${ids.length} files`);
     const idSet = new Set(ids);
     setPieces((prev) => layoutPiecesOnCanvas(prev.filter((p) => !idSet.has(p.id))));
     setCustomEdges((prev) => prev.filter((e) => !idSet.has(e.fromId) && !idSet.has(e.toId)));
@@ -1079,6 +1192,7 @@ export default function App() {
   };
 
   const handleAddCustomPiece = (name: string, layer: MeshLayer) => {
+    pushWorkspaceHistory(`Add ${name}`);
     const starter = name.endsWith('.json')
       ? JSON.stringify({ module: name, layer, enabled: true }, null, 2)
       : `// ${name}\nexport function initModule(context) {\n  return { ready: true, context };\n}\n`;
@@ -1094,6 +1208,34 @@ export default function App() {
       pieces.length
     );
     piece.layer = layer;
+    setPieces((prev) => layoutPiecesOnCanvas([...prev, piece]));
+  };
+
+  const handleCreateStudioFile = (filePath: string, content: string) => {
+    pushWorkspaceHistory(`Create ${filePath}`);
+    const baseName = filePath.split('/').pop() || filePath;
+    const mimeType = baseName.endsWith('.json')
+      ? 'application/json'
+      : baseName.endsWith('.html')
+      ? 'text/html'
+      : baseName.endsWith('.ts') || baseName.endsWith('.tsx')
+      ? 'text/typescript'
+      : 'text/plain';
+    const piece = createMeshPiece(
+      {
+        id: `studio_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: baseName,
+        mimeType,
+        size: new TextEncoder().encode(content).length,
+        modifiedTime: new Date().toISOString(),
+        source: 'local',
+        matchReason: 'Created in Code Studio',
+      },
+      content,
+      pieces.length
+    );
+    piece.normalizedPath = filePath;
+    piece.included = true;
     setPieces((prev) => layoutPiecesOnCanvas([...prev, piece]));
   };
 
@@ -1594,6 +1736,9 @@ export default function ${componentName}() {
   };
 
   const handleClearWorkspace = async () => {
+    if (pieces.length > 0) {
+      pushWorkspaceHistory(`Clear workspace (${pieces.length} files)`);
+    }
     setAppName('AutoMind');
     setPieces([]);
     setSkippedArchiveEntries([]);
@@ -1607,7 +1752,7 @@ export default function ${componentName}() {
     setActiveGalleryId(null);
     setLastSavedAt(null);
     await clearWorkspaceSnapshot();
-    showNotice('Cleared active workspace. Your Gallery apps remain saved.');
+    showNotice('Cleared active workspace. Click Undo in the top bar anytime to restore.');
   };
 
   const handleSaveAndClear = async (params: { name: string; notes: string }) => {
@@ -1950,7 +2095,78 @@ export default function ${componentName}() {
     }
   };
 
+  const handleLoadGrabbedFilesIntoStudio = (
+    incomingFiles: SolverFile[],
+    projectName: string,
+    mode: 'replace' | 'merge',
+    destination: 'studio' | 'planner' | 'translator' | 'assembler'
+  ) => {
+    pushWorkspaceHistory(`${mode === 'replace' ? 'Load' : 'Merge'} ${projectName}`);
+    const buildPiece = (f: SolverFile, idx: number): MeshPiece => {
+      const baseName = f.path.split('/').pop() || f.path;
+      const mimeType = baseName.endsWith('.json')
+        ? 'application/json'
+        : baseName.endsWith('.html')
+        ? 'text/html'
+        : baseName.endsWith('.ts') || baseName.endsWith('.tsx')
+        ? 'text/typescript'
+        : baseName.endsWith('.py')
+        ? 'text/x-python'
+        : 'text/plain';
+      const created = createMeshPiece(
+        {
+          id: `grab_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+          name: baseName,
+          mimeType,
+          size: new TextEncoder().encode(f.content).length,
+          modifiedTime: new Date().toISOString(),
+          source: 'local',
+          matchReason: `Loaded from ${projectName}`,
+        },
+        f.content,
+        idx
+      );
+      created.normalizedPath = f.path;
+      created.included = true;
+      return created;
+    };
+
+    if (mode === 'replace') {
+      setAppName(projectName);
+      setPieces(layoutPiecesOnCanvas(incomingFiles.map((f, idx) => buildPiece(f, idx))));
+    } else {
+      setPieces((prev) => {
+        const updated = [...prev];
+        incomingFiles.forEach((f, idx) => {
+          const matchIdx = updated.findIndex(
+            (p) => (p.normalizedPath || p.name) === f.path
+          );
+          if (matchIdx !== -1) {
+            const existing = updated[matchIdx];
+            const { arrays, floats } = countNumericArrays(f.content);
+            updated[matchIdx] = {
+              ...existing,
+              content: f.content,
+              extractedSymbols: extractSymbols(existing.name, f.content),
+              numericArraysCount: arrays,
+              floatCount: floats,
+              byteSize: new TextEncoder().encode(f.content).length,
+            };
+          } else {
+            updated.push(buildPiece(f, updated.length + idx));
+          }
+        });
+        return layoutPiecesOnCanvas(updated);
+      });
+    }
+    setSection(destination);
+    showNotice(
+      `${mode === 'replace' ? 'Loaded' : 'Merged'} ${incomingFiles.length} file(s) from ${projectName}.`
+    );
+  };
+
   const handleApplyVerifiedFilesToWorkspace = (verifiedFiles: SolverFile[], summary: string) => {
+    pushWorkspaceHistory(summary || 'Apply workspace update');
     setLastSolverUndoPieces(pieces);
     setPieces((prev) => {
       const updated = prev.map((p) => ({ ...p }));
@@ -2025,7 +2241,15 @@ export default function ${componentName}() {
     count?: number;
   }> = [
     { id: 'locator', label: 'Drive Locator', shortLabel: 'Drive', icon: HardDrive },
+    { id: 'research', label: 'GitHub & arXiv', shortLabel: 'Grab', icon: GitBranch },
     { id: 'planner', label: 'Mission Planner', shortLabel: 'Plan', icon: ListChecks },
+    {
+      id: 'studio',
+      label: 'Code Studio',
+      shortLabel: 'Studio',
+      icon: Code2,
+      count: pieces.length || undefined,
+    },
     {
       id: 'assembler',
       label: 'Mesh Assembler',
@@ -2040,6 +2264,7 @@ export default function ${componentName}() {
       icon: Terminal,
       count: learnedSolutions.length || undefined,
     },
+    { id: 'capabilities', label: 'Core Capabilities', shortLabel: 'Core', icon: ShieldCheck },
     { id: 'test', label: 'Test Runner', shortLabel: 'Test', icon: Play },
     {
       id: 'requests',
@@ -2212,7 +2437,45 @@ export default function ${componentName}() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Global Workspace Undo / Redo Buttons */}
+            <div className="inline-flex items-center gap-1" role="group" aria-label="Workspace undo and redo">
+              <button
+                type="button"
+                onClick={handleWorkspaceUndo}
+                disabled={workspaceUndoStack.length === 0}
+                title={
+                  workspaceUndoStack.length > 0
+                    ? `Undo: ${workspaceUndoStack[workspaceUndoStack.length - 1].label} (${workspaceUndoStack.length} step${workspaceUndoStack.length === 1 ? '' : 's'})`
+                    : 'Nothing to undo'
+                }
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Undo</span>
+                {workspaceUndoStack.length > 0 && (
+                  <span className="font-mono text-[11px] tabular-nums text-slate-500">
+                    {workspaceUndoStack.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleWorkspaceRedo}
+                disabled={workspaceRedoStack.length === 0}
+                title={
+                  workspaceRedoStack.length > 0
+                    ? `Redo: ${workspaceRedoStack[0].label}`
+                    : 'Nothing to redo'
+                }
+                aria-label="Redo last undone workspace change"
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Redo</span>
+              </button>
+            </div>
+
             {!isAuthenticated ? (
               <GoogleSignInButton
                 onClick={handleSignIn}
@@ -2341,6 +2604,14 @@ export default function ${componentName}() {
             />
           )}
 
+          {section === 'research' && (
+            <ResearchGrabberView
+              runtimeMode={runtimeSettings.runtimeMode}
+              onChangeRuntimeMode={handleChangeRuntimeMode}
+              onLoadFilesIntoStudio={handleLoadGrabbedFilesIntoStudio}
+            />
+          )}
+
           {section === 'planner' && (
             <PlannerView
               appName={appName}
@@ -2353,6 +2624,24 @@ export default function ${componentName}() {
               onGoToAssembler={() => setSection('assembler')}
               onGoToSettings={() => setSection('settings')}
               onGoToLocator={() => setSection('locator')}
+            />
+          )}
+
+          {section === 'studio' && (
+            <CodeStudioView
+              appName={appName}
+              pieces={pieces}
+              runtimeMode={runtimeSettings.runtimeMode}
+              onChangeRuntimeMode={handleChangeRuntimeMode}
+              onUpdatePieceContent={handleUpdatePieceContent}
+              onCreateFile={handleCreateStudioFile}
+              onDeletePiece={handleRemovePiece}
+              onUploadLocalFiles={handleUploadLocalFiles}
+              onApplyCorrectedFiles={handleApplyVerifiedFilesToWorkspace}
+              canUndoWorkspace={workspaceUndoStack.length > 0}
+              canRedoWorkspace={workspaceRedoStack.length > 0}
+              onUndoWorkspace={handleWorkspaceUndo}
+              onRedoWorkspace={handleWorkspaceRedo}
             />
           )}
 
@@ -2415,6 +2704,15 @@ export default function ${componentName}() {
               onUploadLocalFiles={handleUploadLocalFiles}
               onGoToAssembler={() => setSection('assembler')}
               onGoToTestRunner={() => setSection('test')}
+            />
+          )}
+
+          {section === 'capabilities' && (
+            <CapabilitiesView
+              activeWorkspaceId={activeMcpWorkspaceId}
+              adminToken={studioAdminToken}
+              pieces={pieces}
+              onGoToSettings={() => setSection('settings')}
             />
           )}
 

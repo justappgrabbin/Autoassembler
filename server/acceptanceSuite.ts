@@ -12,6 +12,7 @@ import {
   verifySandboxWorkspace,
 } from './assignmentSandbox.ts';
 import { runHeadlessAssignment } from './headlessSolver.ts';
+import { selfBuilder } from './selfBuilder.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -280,54 +281,31 @@ test('composed cached expression evaluation', () => {
     });
   }
 
-  // 5. SELF-BUILD (Isolated copy of AutoMind's own source with injected fault -> repaired & compiled)
+  // 5. GENUINE SELF-BUILD (Full isolated copy of Autoassembler -> dependency resolution -> full tsc --noEmit -> boundary regression -> version registration)
   {
     const t0 = Date.now();
-    const selfSourcePath = path.join(__dirname, 'assignmentSandbox.ts');
-    const realSelfSource = await fs.readFile(selfSourcePath, 'utf8');
-    // Extract a clean self-contained slice from our own sandbox code and inject a real fault in the isolated copy
-    const isolatedCopyFiles: SolverFile[] = [
-      {
-        path: 'self_copy_guard.ts',
-        content: `import path from 'node:path';
-// Isolated copy of AutoMind path sanitizer with injected missing export fault
-function sanitizeRelativePathCopy(rawPath: string): string {
-  const cleaned = String(rawPath || '').replace(/\\\\/g, '/').replace(/^\\/+/, '').trim();
-  if (!cleaned || cleaned.includes('\\0')) throw new Error('Invalid path');
-  const parts = cleaned.split('/').filter((s) => s.length > 0 && s !== '.');
-  if (parts.length === 0 || parts.some((s) => s === '..')) throw new Error('Traversal blocked');
-  return parts.join('/');
-}
-export function verifySelfCopyLoaded(): boolean {
-  return path.sep.length === 1 && ${realSelfSource.length} > 1000;
-}`,
-      },
-      {
-        path: 'self_copy_guard.test.ts',
-        content: `import test from 'node:test';
-import assert from 'node:assert/strict';
-import { sanitizeRelativePathCopy, verifySelfCopyLoaded } from './self_copy_guard.ts';
-test('isolated self-copy compiles and enforces path confinement', () => {
-  assert.equal(verifySelfCopyLoaded(), true);
-  assert.equal(sanitizeRelativePathCopy('src/app.ts'), 'src/app.ts');
-  assert.throws(() => sanitizeRelativePathCopy('../secret.env'), /Traversal blocked/);
-});`,
-      },
-    ];
-    const run = await runHeadlessAssignment(
-      { assignment: 'Repair isolated self-copy export fault and verify with tsc + tsx --test', files: isolatedCopyFiles },
-      () => {}
-    );
-    totalOps += run.receipt?.operationsCount ?? 0;
+    const sbReport = await selfBuilder.runGenuineSelfBuild({
+      label: 'Acceptance Suite Genuine Self-Build Proof',
+      runFullBundleBuild: false,
+    });
+    totalOps += sbReport.steps.length;
     results.push({
       id: 'self-build',
-      name: 'Self-Build (Isolated Copy)',
-      requirement: 'Repair and compile an isolated copy of AutoMind code without mutating live files.',
-      passed: run.verified,
+      name: 'Genuine Self-Build (Full Codebase)',
+      requirement:
+        'Retrieve full Autoassembler source into an isolated staging copy, resolve dependencies, compile the entire codebase with tsc --noEmit, verify execution boundaries, and register a rollbackable version.',
+      passed: sbReport.ok,
       durationMs: Date.now() - t0,
-      evidence: run.verified
-        ? `Repaired isolated copy (${realSelfSource.length}B source reference) and verified tsc --noEmit + tsx --test.`
-        : run.summary,
+      evidence: sbReport.ok
+        ? `Built full isolated copy (${sbReport.version.sourceFileCount} files, ${sbReport.version.dependenciesResolved} deps, hash ${sbReport.version.contentHash}, version ${sbReport.version.versionId}) and passed full tsc --noEmit + boundary regression.`
+        : sbReport.steps
+            .filter((s) => !s.ok)
+            .map((s) => `${s.name}: ${s.detail}`)
+            .join(' | '),
+      metrics: {
+        sourceFiles: sbReport.version.sourceFileCount,
+        dependenciesResolved: sbReport.version.dependenciesResolved,
+      },
     });
   }
 

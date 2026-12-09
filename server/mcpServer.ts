@@ -13,12 +13,19 @@ import {
   createIsolatedSandbox,
   inspectWorkspaceFiles,
   sanitizeRelativePath,
+  verifyExecutionBoundary,
   verifySandboxWorkspace,
 } from './assignmentSandbox.ts';
-import { runHeadlessAssignment } from './headlessSolver.ts';
+import {
+  getBuiltinPrimitivesSummary,
+  runHeadlessAssignment,
+} from './headlessSolver.ts';
 import { runAcceptanceProofSuite } from './acceptanceSuite.ts';
 import { translateSingleFile } from './repoTranslator.ts';
 import { missionPlanner } from './plannerEngine.ts';
+import { primitiveComposer } from './primitiveComposer.ts';
+import { requirementsInterpreter } from './requirementsInterpreter.ts';
+import { selfBuilder } from './selfBuilder.ts';
 import {
   type AuthenticatedAgent,
   ForbiddenError,
@@ -132,6 +139,41 @@ const MCP_TOOL_DIRECTORY: McpToolSummary[] = [
     name: 'plan_complete_duty',
     description:
       'Submit the completion result (verified or failed) and optional execution receipt ID for an outsourced pre-assembly duty.',
+  },
+  {
+    name: 'workspace_merge',
+    description:
+      'Deterministically merge multiple authorized app workspaces into a target workspace with conflict-safe paths and a unified manifest (no LLM required).',
+  },
+  {
+    name: 'plan_delegate',
+    description:
+      'Automatically delegate and load-balance plan roles and duties across active authorized entities (MCP agents and Headless Worker).',
+  },
+  {
+    name: 'plan_autopilot',
+    description:
+      'Start or pause unsupervised background execution of a preplanned mission in Headless (No LLM) or With LLM mode.',
+  },
+  {
+    name: 'primitives_list',
+    description:
+      'Inspect all built-in repair primitives, newly discovered native primitives, and distinct composed capabilities with provenance.',
+  },
+  {
+    name: 'requirements_verify',
+    description:
+      'Interpret a functional request into atomic requirements while preserving previously accepted requirements, and verify each individually in the sandbox.',
+  },
+  {
+    name: 'system_self_build',
+    description:
+      'Admin-only: run a genuine isolated Self-Build of Autoassembler (source retrieval, dependency resolution, compilation, regression, and version registration).',
+  },
+  {
+    name: 'system_boundary_check',
+    description:
+      'Execute live hostile probes inside the hardened Linux sandbox to prove filesystem, child-process, network, and secret isolation.',
   },
 ];
 
@@ -1050,6 +1092,212 @@ class AutoMindMcpHost {
             verifiedReceiptId: args.verifiedReceiptId,
           });
           return formatToolResult({ ok: true, workspaceId: wsId, ...result });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 21. workspace_merge
+    server.registerTool(
+      'workspace_merge',
+      {
+        description:
+          'Merge multiple authorized workspaces into a target workspace deterministically without an LLM.',
+        inputSchema: {
+          targetWorkspaceId: z
+            .string()
+            .optional()
+            .describe('Destination workspace ID (defaults to selected).'),
+          sourceWorkspaceIds: z
+            .array(z.string().min(3))
+            .min(1)
+            .describe('List of authorized source workspace IDs to merge.'),
+          strategy: z
+            .enum(['namespace', 'flat'])
+            .optional()
+            .describe('Path merge strategy (default namespace).'),
+          mergedAppName: z.string().optional().describe('Optional display name for the merged app.'),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          const targetId = resolveWorkspaceId(args.targetWorkspaceId);
+          const merged = await missionPlanner.mergeWorkspaces(agent, targetId, {
+            sourceWorkspaceIds: args.sourceWorkspaceIds,
+            strategy: args.strategy,
+            mergedAppName: args.mergedAppName,
+          });
+          return formatToolResult({
+            ok: true,
+            targetWorkspaceId: merged.targetWorkspaceId,
+            mergedAppName: merged.mergedAppName,
+            totalFiles: merged.totalFiles,
+            manifestPath: merged.manifestPath,
+            revision: merged.revision,
+            sourceWorkspaces: merged.sourceWorkspaces,
+            conflictRenames: merged.conflictRenames,
+          });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 22. plan_delegate
+    server.registerTool(
+      'plan_delegate',
+      {
+        description:
+          'Automatically distribute and load-balance mission duties across active authorized entities.',
+        inputSchema: {
+          workspaceId: z.string().optional().describe('Target workspace ID (defaults to selected).'),
+          includeExternalAgents: z.boolean().optional(),
+          includeHeadlessWorker: z.boolean().optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          const wsId = resolveWorkspaceId(args.workspaceId);
+          const result = await missionPlanner.autoDelegateDuties(agent, wsId, {
+            includeExternalAgents: args.includeExternalAgents,
+            includeHeadlessWorker: args.includeHeadlessWorker,
+          });
+          return formatToolResult({ ok: true, workspaceId: wsId, ...result });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 23. plan_autopilot
+    server.registerTool(
+      'plan_autopilot',
+      {
+        description:
+          'Start or pause unsupervised background execution of a workspace mission plan.',
+        inputSchema: {
+          workspaceId: z.string().optional().describe('Target workspace ID (defaults to selected).'),
+          action: z.enum(['start', 'pause']).describe('Start or pause unsupervised autopilot.'),
+          runtimeMode: z.enum(['headless', 'llm']).optional(),
+          allowExternalDelegation: z.boolean().optional(),
+          fallbackToHeadlessIfIdle: z.boolean().optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          const wsId = resolveWorkspaceId(args.workspaceId);
+          const plan =
+            args.action === 'pause'
+              ? await missionPlanner.pauseAutopilot(agent, wsId)
+              : await missionPlanner.startAutopilot(agent, wsId, {
+                  runtimeMode: args.runtimeMode || 'headless',
+                  allowExternalDelegation: args.allowExternalDelegation,
+                  fallbackToHeadlessIfIdle: args.fallbackToHeadlessIfIdle,
+                  apiKey: process.env.GEMINI_API_KEY,
+                });
+          return formatToolResult({ ok: true, workspaceId: wsId, autopilot: plan.autopilot, readiness: plan.assemblyReadiness });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 24. primitives_list
+    server.registerTool(
+      'primitives_list',
+      {
+        description:
+          'List built-in primitives, discovered native primitives, and distinct reusable composed capabilities with provenance.',
+        inputSchema: {},
+      },
+      async () => {
+        this.totalCalls++;
+        const builtins = getBuiltinPrimitivesSummary();
+        const stored = primitiveComposer.listStoredPrimitives();
+        return formatToolResult({
+          builtinCount: builtins.length,
+          discoveredCount: stored.filter((p) => p.kind === 'discovered').length,
+          composedCount: stored.filter((p) => p.kind === 'composed').length,
+          builtins,
+          discovered: stored.filter((p) => p.kind === 'discovered'),
+          composed: stored.filter((p) => p.kind === 'composed'),
+        });
+      }
+    );
+
+    // 25. requirements_verify
+    server.registerTool(
+      'requirements_verify',
+      {
+        description:
+          'Interpret functional requirements (preserving previously accepted requirements) and verify each requirement individually against workspace files.',
+        inputSchema: {
+          workspaceId: z.string().optional().describe('Target workspace ID (defaults to selected).'),
+          request: z.string().optional().describe('Optional new request text to interpret and merge with preserved requirements.'),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          const wsId = resolveWorkspaceId(args.workspaceId);
+          const ws = workspaceStore.getWorkspaceForAgent(agent, wsId, 'read');
+          const state = await requirementsInterpreter.verifyRequirementsAgainstWorkspace(
+            wsId,
+            ws.files,
+            args.request
+          );
+          return formatToolResult(state);
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 26. system_self_build
+    server.registerTool(
+      'system_self_build',
+      {
+        description:
+          'Admin-only: run a genuine isolated Self-Build of Autoassembler (source copy, dependency resolution, tsc/vite compilation, regression, version registration).',
+        inputSchema: {
+          label: z.string().optional().describe('Optional release/build label.'),
+          runFullBundleBuild: z.boolean().optional().describe('Set true to also run full vite production build.'),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.isAdminPrincipal && !agent.scopes.includes('admin')) {
+            throw new ForbiddenError('Admin scope is required to invoke system_self_build.');
+          }
+          const report = await selfBuilder.runGenuineSelfBuild({
+            label: args.label,
+            runFullBundleBuild: args.runFullBundleBuild === true,
+          });
+          return formatToolResult(report);
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 27. system_boundary_check
+    server.registerTool(
+      'system_boundary_check',
+      {
+        description:
+          'Run live hostile probes inside the hardened Linux execution sandbox to verify filesystem, child-process, network, and secret isolation.',
+        inputSchema: {},
+      },
+      async () => {
+        this.totalCalls++;
+        try {
+          const report = await verifyExecutionBoundary();
+          return formatToolResult(report);
         } catch (err) {
           return formatToolError(err);
         }

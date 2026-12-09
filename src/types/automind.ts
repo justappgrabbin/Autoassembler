@@ -92,6 +92,7 @@ export interface AssembledApp {
   standaloneHtml: string;
   totalBytes: number;
   diagnostics: AssemblyDiagnostic[];
+  mountVerification?: AssemblyMountVerification;
 }
 
 export type QuantizationBitWidth = 'fp16' | 'int8' | 'int4';
@@ -539,9 +540,12 @@ export interface PersistedWorkspaceSnapshot {
   customKeywordsText: string;
   lastSection:
     | 'locator'
+    | 'research'
     | 'planner'
+    | 'studio'
     | 'assembler'
     | 'solver'
+    | 'capabilities'
     | 'test'
     | 'requests'
     | 'quantizer'
@@ -629,6 +633,7 @@ export type DutyStatus = 'pending' | 'dispatched' | 'in-progress' | 'verified' |
 
 export type DutyActionKind =
   | 'inspect'
+  | 'merge'
   | 'translate'
   | 'repair'
   | 'test'
@@ -657,6 +662,38 @@ export interface PlannedDuty {
   completedAt?: string;
 }
 
+export interface AutopilotLogEntry {
+  timestamp: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  message: string;
+  dutyId?: string;
+}
+
+export interface AutopilotState {
+  status: 'idle' | 'running' | 'waiting-on-agents' | 'paused' | 'completed' | 'failed';
+  runtimeMode: EngineRuntimeMode;
+  allowExternalDelegation: boolean;
+  fallbackToHeadlessIfIdle: boolean;
+  startedAt?: string;
+  updatedAt?: string;
+  finishedAt?: string;
+  wavesExecuted: number;
+  lastMessage?: string;
+  logs: AutopilotLogEntry[];
+}
+
+export interface WorkspaceMergeResult {
+  targetWorkspaceId: string;
+  mergedAppName: string;
+  strategy: 'namespace' | 'flat';
+  sourceWorkspaces: Array<{ id: string; name: string; fileCount: number }>;
+  totalFiles: number;
+  conflictRenames: Array<{ original: string; renamedTo: string; sourceWorkspaceId: string }>;
+  manifestPath: string;
+  revision: number;
+  files: SolverFile[];
+}
+
 export interface MissionPlan {
   id: string;
   workspaceId: string;
@@ -666,6 +703,7 @@ export interface MissionPlan {
   phase: 'planning' | 'outsourcing' | 'ready-for-assembly';
   createdAt: string;
   updatedAt: string;
+  sourceWorkspaceIds?: string[];
   roles: PlannerRole[];
   duties: PlannedDuty[];
   assemblyReadiness: {
@@ -675,6 +713,268 @@ export interface MissionPlan {
     readyForAssembly: boolean;
     blockingDutyIds: string[];
   };
+  autopilot?: AutopilotState;
 }
+
+export interface GitHubRepoSummary {
+  fullName: string;
+  name: string;
+  owner: string;
+  description: string;
+  htmlUrl: string;
+  defaultBranch: string;
+  language: string | null;
+  stars: number;
+  forks: number;
+  updatedAt: string;
+  topics: string[];
+  license: string | null;
+}
+
+export interface GitHubTreeEntry {
+  path: string;
+  type: 'blob' | 'tree';
+  size: number;
+}
+
+export interface GitHubRepoTreeResult {
+  owner: string;
+  repo: string;
+  branch: string;
+  htmlUrl: string;
+  description: string;
+  defaultBranch: string;
+  entries: GitHubTreeEntry[];
+  truncated: boolean;
+}
+
+export interface ArxivPaper {
+  id: string;
+  title: string;
+  summary: string;
+  authors: string[];
+  published: string;
+  updated: string;
+  categories: string[];
+  primaryCategory: string;
+  absUrl: string;
+  pdfUrl: string;
+}
+
+export type ArxivTargetLanguage = 'typescript' | 'python';
+
+export interface ArxivImplementationResult {
+  paper: ArxivPaper;
+  targetLanguage: ArxivTargetLanguage;
+  runtimeMode: EngineRuntimeMode;
+  projectName: string;
+  architectureSummary: string;
+  detectedFamily: string;
+  files: SolverFile[];
+  verification: {
+    ran: boolean;
+    ok: boolean;
+    commandLabel: string;
+    stdout: string;
+    stderr: string;
+    testsPassed?: number;
+    testsTotal?: number;
+    durationMs: number;
+  };
+}
+
+export interface CodeDiagnostic {
+  id: string;
+  file: string;
+  line: number;
+  column: number;
+  severity: 'error' | 'warning' | 'info';
+  source: 'typescript' | 'runtime' | 'json' | 'imports' | 'tests';
+  code?: string;
+  message: string;
+}
+
+export interface CodeAuditReport {
+  checkedAt: string;
+  fileCount: number;
+  compileOk: boolean;
+  testsOk: boolean | null;
+  commandLabel: string;
+  durationMs: number;
+  diagnostics: CodeDiagnostic[];
+  stdout: string;
+  stderr: string;
+  testsPassed?: number;
+  testsTotal?: number;
+}
+
+export type CodeCorrectPreset =
+  | 'fix-errors'
+  | 'harden-types'
+  | 'clean-format'
+  | 'add-tests'
+  | 'custom';
+
+export interface CodeCorrectionDiff {
+  path: string;
+  action: 'modified' | 'created' | 'deleted';
+  before: string;
+  after: string;
+  linesAdded: number;
+  linesRemoved: number;
+}
+
+export interface CodeCorrectionResult {
+  runtimeMode: EngineRuntimeMode;
+  preset: CodeCorrectPreset;
+  verified: boolean;
+  summary: string;
+  notes: string[];
+  beforeAudit: CodeAuditReport;
+  afterAudit: CodeAuditReport;
+  diffs: CodeCorrectionDiff[];
+  finalFiles: SolverFile[];
+  durationMs: number;
+}
+
+// 1. Primitive Discovery & Composition
+export type PrimitiveRecordKind = 'builtin' | 'discovered' | 'composed';
+
+export interface DeclarativeTransformRule {
+  kind: 'regex-replace' | 'ensure-export' | 'inject-guard' | 'append-helper';
+  filePattern: string;
+  triggerPattern: string;
+  matchPattern?: string;
+  replacement?: string;
+  symbolName?: string;
+  rationale: string;
+}
+
+export interface StoredPrimitiveRecord {
+  id: string;
+  name: string;
+  kind: PrimitiveRecordKind;
+  level: 1 | 2 | 3 | 4 | 5;
+  tags: string[];
+  description: string;
+  constituentIds: string[];
+  rule?: DeclarativeTransformRule;
+  provenance: {
+    createdAt: string;
+    lastVerifiedAt: string;
+    verifiedCount: number;
+    failureSignature: string;
+    verificationCommand: string;
+    workspaceId?: string;
+  };
+}
+
+// 2. Requirements Interpreter & Regression Guard
+export type RequirementStatus = 'pending' | 'verified' | 'failed' | 'regressed';
+
+export interface InterpretedRequirement {
+  id: string;
+  verb: string;
+  capability: string;
+  description: string;
+  keywords: string[];
+  status: RequirementStatus;
+  previouslyAccepted: boolean;
+  evidence: string;
+  matchedFiles: string[];
+  matchedSymbols: string[];
+  checkedAt?: string;
+}
+
+export interface WorkspaceRequirementsState {
+  workspaceId: string;
+  version: number;
+  requestSummary: string;
+  updatedAt: string;
+  allVerified: boolean;
+  regressedCount: number;
+  verifiedCount: number;
+  totalCount: number;
+  requirements: InterpretedRequirement[];
+}
+
+// 3. Genuine Self-Build & Version Registry
+export interface SelfBuildVersionRecord {
+  versionId: string;
+  createdAt: string;
+  label: string;
+  sourceFileCount: number;
+  contentHash: string;
+  dependenciesResolved: number;
+  typecheckOk: boolean;
+  bundleBuildOk: boolean;
+  regressionOk: boolean;
+  durationMs: number;
+  status: 'verified' | 'failed' | 'rolled-back';
+  stagingLog: string;
+  snapshotPath?: string;
+}
+
+export interface SelfBuildReport {
+  ok: boolean;
+  version: SelfBuildVersionRecord;
+  steps: Array<{
+    name: string;
+    ok: boolean;
+    durationMs: number;
+    detail: string;
+  }>;
+}
+
+// 4. Hardened Linux Execution Boundary Proof
+export interface ExecutionBoundaryCheck {
+  id: string;
+  name: string;
+  blocked: boolean;
+  detail: string;
+}
+
+export interface ExecutionBoundaryReport {
+  checkedAt: string;
+  platform: string;
+  nodeVersion: string;
+  prlimitAvailable: boolean;
+  nodePermissionModelEnabled: boolean;
+  networkGuardEnabled: boolean;
+  sandboxChmod: string;
+  allEnforced: boolean;
+  checks: ExecutionBoundaryCheck[];
+}
+
+// 6. Functional Assembly & Mounting Verification
+export type AssemblyOperationalStatus = 'operational' | 'interface-only' | 'incomplete';
+
+export interface AssemblyMountVerification {
+  operationalStatus: AssemblyOperationalStatus;
+  isOperational: boolean;
+  hasMeshCore: boolean;
+  hasAutoMindEngine: boolean;
+  hasInterfaceLayer: boolean;
+  usesFallbackShell: boolean;
+  resolvedImports: number;
+  unresolvedImports: Array<{ file: string; specifier: string }>;
+  mountedModules: Array<{
+    id: string;
+    name: string;
+    layer: MeshLayer;
+    exportCount: number;
+    syntaxValid: boolean;
+    mounted: boolean;
+  }>;
+  verifiedChannels: Array<{
+    from: string;
+    to: string;
+    channel: string;
+    verified: boolean;
+  }>;
+  summary: string;
+}
+
+
 
 

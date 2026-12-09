@@ -6,18 +6,24 @@ import {
   CheckCircle2,
   ClipboardCopy,
   Cpu,
+  GitMerge,
   Layers,
   ListChecks,
   Loader2,
+  Pause,
   Play,
   Plus,
+  Redo2,
   RefreshCw,
   Send,
   Settings,
+  Shuffle,
   Sparkles,
   Trash2,
+  Undo2,
   UserCheck,
   Users,
+  Zap,
 } from 'lucide-react';
 import type {
   AgentCredentialSummary,
@@ -30,6 +36,8 @@ import type {
   PlannerRole,
   PlannerRoleKind,
   SolverFile,
+  WorkspaceMergeResult,
+  WorkspaceSummary,
 } from '../types/automind';
 
 interface PlannerViewProps {
@@ -47,6 +55,10 @@ interface PlannerViewProps {
 
 const GOAL_PRESETS = [
   {
+    label: 'Preplanned Checklist (Auto-Follow)',
+    goal: '1. Inspect all workspace files and dependency links\n2. Translate any non-English docs or UI strings to English\n3. Repair failing code modules and syntax issues\n4. Run isolated sandbox compile and unit tests before assembly',
+  },
+  {
     label: 'Pre-Assembly Full Prep',
     goal: 'Inspect the project, translate any non-English docs or UI strings, repair compile/test issues, and verify everything in the sandbox before Mesh Assembly.',
   },
@@ -55,13 +67,14 @@ const GOAL_PRESETS = [
     goal: 'Lay out the exact steps, roles, and verification checks needed to build and launch a clean self-hosted web application from start to finish.',
   },
   {
-    label: 'Multi-Agent Outsourcing Flow',
+    label: 'Multi-Entity Delegation Flow',
     goal: 'Distribute architecture review, code repair, interface prep, and QA verification across external MCP agents and headless workers prior to assembly.',
   },
 ];
 
 const ACTION_KIND_LABELS: Record<DutyActionKind, string> = {
   inspect: 'Inspect',
+  merge: 'Merge Apps',
   translate: 'Translate',
   repair: 'Repair',
   test: 'Verify / Test',
@@ -127,15 +140,29 @@ export function PlannerView({
 }: PlannerViewProps) {
   const [goal, setGoal] = useState('');
   const [plan, setPlan] = useState<MissionPlan | null>(null);
+  const [planUndoStack, setPlanUndoStack] = useState<MissionPlan[]>([]);
+  const [planRedoStack, setPlanRedoStack] = useState<MissionPlan[]>([]);
   const [agents, setAgents] = useState<AgentCredentialSummary[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [loadingPlan, setLoadingPlan] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningDutyId, setRunningDutyId] = useState<string | null>(null);
   const [runningAll, setRunningAll] = useState(false);
+  const [delegating, setDelegating] = useState(false);
+  const [autopilotBusy, setAutopilotBusy] = useState(false);
+  const [allowExternalDelegation, setAllowExternalDelegation] = useState(true);
+  const [fallbackToHeadless, setFallbackToHeadless] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+
+  // Multi-App Merger state
+  const [showMerger, setShowMerger] = useState(false);
+  const [selectedMergeIds, setSelectedMergeIds] = useState<Set<string>>(new Set());
+  const [mergeStrategy, setMergeStrategy] = useState<'namespace' | 'flat'>('namespace');
+  const [mergedAppName, setMergedAppName] = useState('');
+  const [merging, setMerging] = useState(false);
 
   // Add role inline state
   const [showAddRole, setShowAddRole] = useState(false);
@@ -177,11 +204,12 @@ export function PlannerView({
     setLoadingPlan(true);
     setError(null);
     try {
-      const [planRes, agentsRes] = await Promise.all([
+      const [planRes, agentsRes, wsRes] = await Promise.all([
         fetch(`/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/plan`, {
           headers: authHeaders(),
         }),
         fetch('/api/mcp/agents', { headers: authHeaders() }),
+        fetch('/api/workspaces', { headers: authHeaders() }),
       ]);
 
       if (planRes.ok) {
@@ -195,6 +223,10 @@ export function PlannerView({
         const data = (await agentsRes.json()) as { agents: AgentCredentialSummary[] };
         setAgents(Array.isArray(data.agents) ? data.agents : []);
       }
+      if (wsRes.ok) {
+        const data = (await wsRes.json()) as { workspaces: WorkspaceSummary[] };
+        setWorkspaces(Array.isArray(data.workspaces) ? data.workspaces : []);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load workspace plan.');
     } finally {
@@ -205,6 +237,43 @@ export function PlannerView({
   useEffect(() => {
     void fetchPlanAndAgents();
   }, [activeWorkspaceId, adminToken]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Background polling while Unsupervised Autopilot is running or waiting on external MCP entities
+  useEffect(() => {
+    const status = plan?.autopilot?.status;
+    if (!adminToken || (status !== 'running' && status !== 'waiting-on-agents')) return;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await fetch(
+          `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/plan`,
+          { headers: authHeaders() }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as { plan: MissionPlan | null };
+        if (data.plan) {
+          setPlan(data.plan);
+          if (data.plan.autopilot?.status === 'completed') {
+            const wsRes = await fetch(
+              `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}`,
+              { headers: authHeaders() }
+            );
+            if (wsRes.ok) {
+              const wsData = (await wsRes.json()) as { files?: SolverFile[] };
+              if (wsData.files && wsData.files.length > 0) {
+                onApplyUpdatedFiles(
+                  wsData.files,
+                  `Synced completed unsupervised Autopilot output from ${activeWorkspaceId}`
+                );
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [activeWorkspaceId, adminToken, authHeaders, onApplyUpdatedFiles, plan?.autopilot?.status]);
 
   const syncWorkspaceIfNeeded = useCallback(async () => {
     if (!adminToken || solverFiles.length === 0) return;
@@ -223,8 +292,12 @@ export function PlannerView({
   }, [activeWorkspaceId, adminToken, appName, authHeaders, solverFiles]);
 
   const persistPlanUpdate = useCallback(
-    async (updated: MissionPlan, successMessage?: string) => {
+    async (updated: MissionPlan, successMessage?: string, skipHistory?: boolean) => {
       if (!adminToken) return;
+      if (!skipHistory && plan) {
+        setPlanUndoStack((prev) => [...prev.slice(-24), plan]);
+        setPlanRedoStack([]);
+      }
       setSaving(true);
       setError(null);
       try {
@@ -248,8 +321,24 @@ export function PlannerView({
         setSaving(false);
       }
     },
-    [activeWorkspaceId, adminToken, authHeaders]
+    [activeWorkspaceId, adminToken, authHeaders, plan]
   );
+
+  const handleUndoPlan = async () => {
+    if (planUndoStack.length === 0 || !plan) return;
+    const previous = planUndoStack[planUndoStack.length - 1];
+    setPlanUndoStack((prev) => prev.slice(0, -1));
+    setPlanRedoStack((prev) => [plan, ...prev.slice(0, 24)]);
+    await persistPlanUpdate(previous, 'Undid last plan change.', true);
+  };
+
+  const handleRedoPlan = async () => {
+    if (planRedoStack.length === 0 || !plan) return;
+    const nextPlan = planRedoStack[0];
+    setPlanRedoStack((prev) => prev.slice(1));
+    setPlanUndoStack((prev) => [...prev.slice(-24), plan]);
+    await persistPlanUpdate(nextPlan, 'Redid plan change.', true);
+  };
 
   const handleGeneratePlan = async () => {
     const trimmed = goal.trim();
@@ -510,6 +599,126 @@ export function PlannerView({
     }
   };
 
+  const handleMergeApps = async () => {
+    if (!adminToken || selectedMergeIds.size === 0) return;
+    setMerging(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await syncWorkspaceIfNeeded();
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/merge`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            sourceWorkspaceIds: Array.from(selectedMergeIds),
+            strategy: mergeStrategy,
+            mergedAppName: mergedAppName.trim() || undefined,
+            includeTargetExistingFiles: true,
+          }),
+        }
+      );
+      const data = (await res.json()) as WorkspaceMergeResult & { error?: string };
+      if (!res.ok) throw new Error(data.error || 'Could not merge apps.');
+      onApplyUpdatedFiles(
+        data.files,
+        `Merged ${data.sourceWorkspaces.length} app(s) into "${data.mergedAppName}" (${data.totalFiles} files)`
+      );
+      setNotice(
+        `Merged ${data.sourceWorkspaces.length} app(s) (${data.totalFiles} files total, manifest: ${data.manifestPath}, zero LLM required).`
+      );
+      setShowMerger(false);
+      setSelectedMergeIds(new Set());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not merge apps.');
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  const handleAutoDelegate = async () => {
+    if (!adminToken || !plan) return;
+    setDelegating(true);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/plan/delegate`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            includeExternalAgents: true,
+            includeHeadlessWorker: true,
+          }),
+        }
+      );
+      const data = (await res.json()) as {
+        plan?: MissionPlan;
+        entitiesUsed?: Array<{ name: string; assignedDuties: number }>;
+        error?: string;
+      };
+      if (!res.ok || !data.plan) throw new Error(data.error || 'Auto-delegation failed.');
+      setPlan(data.plan);
+      const breakdown = (data.entitiesUsed || [])
+        .map((e) => `${e.name}: ${e.assignedDuties}`)
+        .join(' · ');
+      setNotice(`Balanced duties across active entities (${breakdown}).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Auto-delegation failed.');
+    } finally {
+      setDelegating(false);
+    }
+  };
+
+  const handleStartAutopilot = async () => {
+    if (!adminToken || !plan) return;
+    setAutopilotBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await syncWorkspaceIfNeeded();
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/plan/autopilot/start`,
+        {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            runtimeMode,
+            allowExternalDelegation,
+            fallbackToHeadlessIfIdle: fallbackToHeadless,
+            autoDelegateFirst: false,
+          }),
+        }
+      );
+      const data = (await res.json()) as { plan?: MissionPlan; error?: string };
+      if (!res.ok || !data.plan) throw new Error(data.error || 'Could not start Autopilot.');
+      setPlan(data.plan);
+      setNotice(
+        `Unsupervised Autopilot running in background (${runtimeMode === 'llm' ? 'With LLM' : 'Headless Zero-LLM'}). You can leave this page and return anytime.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start Autopilot.');
+    } finally {
+      setAutopilotBusy(false);
+    }
+  };
+
+  const handlePauseAutopilot = async () => {
+    if (!adminToken || !plan) return;
+    setAutopilotBusy(true);
+    try {
+      const res = await fetch(
+        `/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/plan/autopilot/pause`,
+        { method: 'POST', headers: authHeaders() }
+      );
+      const data = (await res.json()) as { plan?: MissionPlan; error?: string };
+      if (res.ok && data.plan) setPlan(data.plan);
+    } finally {
+      setAutopilotBusy(false);
+    }
+  };
+
   const handleCopyMarkdown = async () => {
     if (!plan) return;
     try {
@@ -550,6 +759,29 @@ export function PlannerView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {/* Plan Undo / Redo */}
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleUndoPlan}
+              disabled={planUndoStack.length === 0 || saving}
+              title="Undo last plan change"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+              Undo Plan
+            </button>
+            <button
+              type="button"
+              onClick={handleRedoPlan}
+              disabled={planRedoStack.length === 0 || saving}
+              title="Redo plan change"
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
           {/* Runtime Mode Switch */}
           <div
             role="group"
@@ -717,6 +949,95 @@ export function PlannerView({
             </span>
           </button>
         </div>
+
+        {/* Collapsible Multi-App Merger Bar */}
+        <div className="border-t border-slate-200 pt-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowMerger((v) => !v)}
+              className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-slate-700 hover:text-blue-700"
+            >
+              <GitMerge className="h-4 w-4 text-blue-700" />
+              <span>Merge Multiple Apps / Workspaces ({workspaces.length} available)</span>
+            </button>
+            <span className="font-mono text-[11px] text-slate-400">
+              Deterministic · Works without LLM
+            </span>
+          </div>
+
+          {showMerger && (
+            <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 p-4 space-y-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {workspaces.map((ws) => {
+                  const isCurrent = ws.id === activeWorkspaceId;
+                  const checked = selectedMergeIds.has(ws.id);
+                  return (
+                    <label
+                      key={ws.id}
+                      className="flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-3 py-2 text-xs cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <input
+                          type="checkbox"
+                          disabled={isCurrent}
+                          checked={checked}
+                          onChange={() => {
+                            setSelectedMergeIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(ws.id)) next.delete(ws.id);
+                              else next.add(ws.id);
+                              return next;
+                            });
+                          }}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-700"
+                        />
+                        <span className="font-medium text-slate-800 truncate">
+                          {ws.name}
+                          {isCurrent ? ' (current target)' : ''}
+                        </span>
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                        {ws.fileCount} files
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                <input
+                  type="text"
+                  value={mergedAppName}
+                  onChange={(e) => setMergedAppName(e.target.value)}
+                  placeholder="Merged app name (optional)"
+                  className="flex-1 min-h-[38px] rounded-md border border-slate-300 bg-white px-3 text-xs"
+                />
+                <select
+                  value={mergeStrategy}
+                  onChange={(e) => setMergeStrategy(e.target.value as 'namespace' | 'flat')}
+                  className="min-h-[38px] rounded-md border border-slate-300 bg-white px-2.5 text-xs"
+                >
+                  <option value="namespace">Namespace per app (apps/slug/...)</option>
+                  <option value="flat">Flat merge (auto-rename collisions)</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={merging || selectedMergeIds.size === 0}
+                  onClick={() => void handleMergeApps()}
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-md bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-45 shrink-0"
+                >
+                  {merging ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <GitMerge className="h-3.5 w-3.5" />
+                  )}
+                  <span>Merge Selected ({selectedMergeIds.size})</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </section>
 
       {loadingPlan && !plan && (
@@ -762,26 +1083,135 @@ export function PlannerView({
             </div>
           </div>
 
+          {/* Unsupervised Background Autopilot Bar */}
+          <section className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900">
+                  <Zap className="h-4 w-4 text-blue-700" />
+                  <span>Unsupervised Background Autopilot</span>
+                  {plan.autopilot && (
+                    <span className="font-mono text-xs text-slate-500">
+                      · {plan.autopilot.status} · wave {plan.autopilot.wavesExecuted}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500">
+                  Runs preplanned steps wave-by-wave on the server without supervision (works in
+                  Headless No-LLM or With-LLM mode) and auto-resumes when external entities report
+                  back.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {plan.autopilot?.status === 'running' ? (
+                  <button
+                    type="button"
+                    disabled={autopilotBusy}
+                    onClick={() => void handlePauseAutopilot()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-3.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                  >
+                    <Pause className="h-3.5 w-3.5" />
+                    <span>Pause Autopilot</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={autopilotBusy || plan.assemblyReadiness.readyForAssembly}
+                    onClick={() => void handleStartAutopilot()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-45"
+                  >
+                    {autopilotBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Zap className="h-3.5 w-3.5" />
+                    )}
+                    <span>Run Unsupervised</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-600">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowExternalDelegation}
+                  onChange={(e) => setAllowExternalDelegation(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-700"
+                />
+                <span>Delegate to external MCP entities when assigned</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={fallbackToHeadless}
+                  onChange={(e) => setFallbackToHeadless(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-700"
+                />
+                <span>Fallback to Headless Worker if external entity is idle</span>
+              </label>
+            </div>
+
+            {plan.autopilot && plan.autopilot.logs.length > 0 && (
+              <div className="rounded-md bg-slate-950 text-slate-200 p-3 font-mono text-[11px] max-h-36 overflow-y-auto space-y-1">
+                {plan.autopilot.logs.slice(-8).map((entry, idx) => (
+                  <div key={`${entry.timestamp}-${idx}`} className="flex gap-2">
+                    <span className="text-slate-500 shrink-0">
+                      {entry.timestamp.slice(11, 19)}
+                    </span>
+                    <span
+                      className={
+                        entry.level === 'success'
+                          ? 'text-teal-400'
+                          : entry.level === 'error'
+                            ? 'text-red-400'
+                            : entry.level === 'warn'
+                              ? 'text-amber-300'
+                              : 'text-slate-200'
+                      }
+                    >
+                      {entry.message}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
           {/* Step 2: Roles & Outsourcing Roster */}
           <section className="rounded-lg border border-slate-200 bg-white overflow-hidden">
             <div className="flex flex-col gap-2 border-b border-slate-200 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
                   <Users className="h-4 w-4 text-slate-500" />
-                  <span>2. Roles &amp; Duty Outsourcing</span>
+                  <span>2. Roles &amp; Multi-Entity Delegation</span>
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Assign each role to AutoMind Headless, an authorized external MCP agent
+                  Distribute duties across AutoMind Headless, authorized external MCP entities
                   (ChatGPT, AutoMind, etc.), or yourself.
                 </p>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={delegating}
+                  onClick={() => void handleAutoDelegate()}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:opacity-50"
+                >
+                  {delegating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Shuffle className="h-3.5 w-3.5" />
+                  )}
+                  <span>Auto-Delegate Across Entities</span>
+                </button>
                 <button
                   type="button"
                   onClick={onGoToSettings}
                   className="text-xs font-medium text-slate-600 hover:text-slate-900 underline"
                 >
-                  Manage MCP Agents ({activeExternalAgents.length})
+                  MCP Entities ({activeExternalAgents.length})
                 </button>
                 <button
                   type="button"

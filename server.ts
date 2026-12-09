@@ -6,13 +6,20 @@ import { GoogleGenAI, Type } from '@google/genai';
 import {
   createIsolatedSandbox,
   inspectWorkspaceFiles,
+  verifyExecutionBoundary,
   verifySandboxWorkspace,
 } from './server/assignmentSandbox.ts';
 import {
   runAutonomousAssignment,
   type SolverRunInput,
 } from './server/assignmentOrchestrator.ts';
-import { runHeadlessAssignment } from './server/headlessSolver.ts';
+import {
+  getBuiltinPrimitivesSummary,
+  runHeadlessAssignment,
+} from './server/headlessSolver.ts';
+import { primitiveComposer } from './server/primitiveComposer.ts';
+import { requirementsInterpreter } from './server/requirementsInterpreter.ts';
+import { selfBuilder } from './server/selfBuilder.ts';
 import { runAcceptanceProofSuite } from './server/acceptanceSuite.ts';
 import { mcpHost } from './server/mcpServer.ts';
 import {
@@ -30,8 +37,22 @@ import {
   translateSingleFile,
 } from './server/repoTranslator.ts';
 import { missionPlanner } from './server/plannerEngine.ts';
+import {
+  fetchGitHubRepoTree,
+  grabGitHubFiles,
+  searchGitHubRepos,
+} from './server/githubGrabber.ts';
+import {
+  fetchArxivPaper,
+  implementArxivPaper,
+  searchArxivPapers,
+} from './server/arxivEngine.ts';
+import { auditWorkspaceCode, runCodeCorrection } from './server/codeCorrector.ts';
 import type {
   AgentScope,
+  ArxivPaper,
+  ArxivTargetLanguage,
+  CodeCorrectPreset,
   EngineRuntimeMode,
   MissionPlan,
   PlannerRole,
@@ -547,7 +568,7 @@ async function startServer() {
     res.flushHeaders?.();
 
     const controller = new AbortController();
-    req.on('close', () => {
+    res.on('close', () => {
       if (!res.writableEnded) {
         controller.abort();
       }
@@ -635,6 +656,192 @@ async function startServer() {
     } catch (err) {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Unable to import GitHub repository.',
+      });
+    }
+  });
+
+  // GitHub Grabber: Search, Tree Preview, and Selective/Full Grab (strictly allowlisted github.com / api.github.com)
+  app.post('/api/github/search', async (req, res) => {
+    try {
+      const body = req.body as {
+        query?: string;
+        language?: string;
+        sort?: 'stars' | 'updated' | 'forks' | 'best-match';
+        perPage?: number;
+      };
+      const result = await searchGitHubRepos({
+        query: String(body?.query || ''),
+        language: typeof body?.language === 'string' ? body.language : undefined,
+        sort: body?.sort,
+        perPage: typeof body?.perPage === 'number' ? body.perPage : 12,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'GitHub search failed.',
+      });
+    }
+  });
+
+  app.post('/api/github/tree', async (req, res) => {
+    try {
+      const body = req.body as { repoUrl?: string; branch?: string };
+      const tree = await fetchGitHubRepoTree({
+        repoUrl: String(body?.repoUrl || ''),
+        branch: typeof body?.branch === 'string' ? body.branch : undefined,
+      });
+      res.json(tree);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to inspect GitHub repository tree.',
+      });
+    }
+  });
+
+  app.post('/api/github/grab', async (req, res) => {
+    try {
+      const body = req.body as {
+        repoUrl?: string;
+        branch?: string;
+        selectedPaths?: string[];
+      };
+      const grabbed = await grabGitHubFiles({
+        repoUrl: String(body?.repoUrl || ''),
+        branch: typeof body?.branch === 'string' ? body.branch : undefined,
+        selectedPaths: Array.isArray(body?.selectedPaths)
+          ? body.selectedPaths.map(String)
+          : undefined,
+      });
+      res.json(grabbed);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to grab files from GitHub.',
+      });
+    }
+  });
+
+  // arXiv Paper-to-Code Engine (strictly allowlisted export.arxiv.org / arxiv.org; supports Headless & LLM modes)
+  app.post('/api/arxiv/search', async (req, res) => {
+    try {
+      const body = req.body as { query?: string; category?: string; maxResults?: number };
+      const papers = await searchArxivPapers({
+        query: String(body?.query || ''),
+        category: typeof body?.category === 'string' ? body.category : undefined,
+        maxResults: typeof body?.maxResults === 'number' ? body.maxResults : 8,
+      });
+      res.json({ papers });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'arXiv search failed.',
+      });
+    }
+  });
+
+  app.post('/api/arxiv/fetch', async (req, res) => {
+    try {
+      const body = req.body as { idOrUrl?: string };
+      const paper = await fetchArxivPaper(String(body?.idOrUrl || ''));
+      res.json({ paper });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Could not fetch arXiv paper.',
+      });
+    }
+  });
+
+  app.post('/api/arxiv/implement', async (req, res) => {
+    try {
+      const body = req.body as {
+        paper?: ArxivPaper;
+        idOrUrl?: string;
+        targetLanguage?: ArxivTargetLanguage;
+        focusNotes?: string;
+        runtimeMode?: EngineRuntimeMode;
+      };
+      const paper =
+        body?.paper && typeof body.paper.title === 'string' && typeof body.paper.id === 'string'
+          ? body.paper
+          : await fetchArxivPaper(String(body?.idOrUrl || ''));
+      const targetLanguage: ArxivTargetLanguage =
+        body?.targetLanguage === 'python' ? 'python' : 'typescript';
+      const runtimeMode: EngineRuntimeMode =
+        body?.runtimeMode === 'llm' ? 'llm' : 'headless';
+
+      const result = await implementArxivPaper({
+        paper,
+        targetLanguage,
+        focusNotes: typeof body?.focusNotes === 'string' ? body.focusNotes : undefined,
+        runtimeMode,
+        apiKey: process.env.GEMINI_API_KEY,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Paper-to-Code synthesis failed.',
+      });
+    }
+  });
+
+  // In-Depth Code Studio Audit & Code Correcting Engine (isolated sandbox; supports Headless & LLM modes)
+  app.post('/api/code/audit', async (req, res) => {
+    try {
+      const body = req.body as { files?: SolverFile[] };
+      const files = Array.isArray(body?.files)
+        ? body.files.filter(
+            (f): f is SolverFile =>
+              Boolean(f && typeof f.path === 'string' && typeof f.content === 'string')
+          )
+        : [];
+      const report = await auditWorkspaceCode(files);
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Code audit failed.',
+      });
+    }
+  });
+
+  app.post('/api/code/correct', async (req, res) => {
+    try {
+      const body = req.body as {
+        files?: SolverFile[];
+        targetFile?: string;
+        preset?: CodeCorrectPreset;
+        instructions?: string;
+        runtimeMode?: EngineRuntimeMode;
+      };
+      const files = Array.isArray(body?.files)
+        ? body.files.filter(
+            (f): f is SolverFile =>
+              Boolean(f && typeof f.path === 'string' && typeof f.content === 'string')
+          )
+        : [];
+      if (files.length === 0) {
+        res.status(400).json({ error: 'Load at least one code file before running the Code Corrector.' });
+        return;
+      }
+      const preset: CodeCorrectPreset =
+        body?.preset === 'harden-types' ||
+        body?.preset === 'clean-format' ||
+        body?.preset === 'add-tests' ||
+        body?.preset === 'custom'
+          ? body.preset
+          : 'fix-errors';
+      const runtimeMode: EngineRuntimeMode =
+        body?.runtimeMode === 'llm' ? 'llm' : 'headless';
+
+      const result = await runCodeCorrection({
+        files,
+        targetFile: typeof body?.targetFile === 'string' ? body.targetFile : undefined,
+        preset,
+        instructions: typeof body?.instructions === 'string' ? body.instructions : undefined,
+        runtimeMode,
+        apiKey: process.env.GEMINI_API_KEY,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Code correction failed.',
       });
     }
   });
@@ -999,6 +1206,7 @@ async function startServer() {
         runtimeMode?: EngineRuntimeMode;
         customRoles?: PlannerRole[];
         filesOverride?: SolverFile[];
+        sourceWorkspaceIds?: string[];
       };
       const runtimeMode: EngineRuntimeMode =
         body?.runtimeMode === 'llm' ? 'llm' : 'headless';
@@ -1007,6 +1215,9 @@ async function startServer() {
         runtimeMode,
         customRoles: Array.isArray(body?.customRoles) ? body.customRoles : undefined,
         filesOverride: Array.isArray(body?.filesOverride) ? body.filesOverride : undefined,
+        sourceWorkspaceIds: Array.isArray(body?.sourceWorkspaceIds)
+          ? body.sourceWorkspaceIds.map(String)
+          : undefined,
         apiKey: process.env.GEMINI_API_KEY,
       });
       res.status(201).json({ plan });
@@ -1014,6 +1225,90 @@ async function startServer() {
       sendStoreError(res, err);
     }
   });
+
+  app.post('/api/workspaces/:workspaceId/merge', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = req.body as {
+        sourceWorkspaceIds?: string[];
+        strategy?: 'namespace' | 'flat';
+        mergedAppName?: string;
+        includeTargetExistingFiles?: boolean;
+      };
+      const result = await missionPlanner.mergeWorkspaces(agent, req.params.workspaceId, {
+        sourceWorkspaceIds: Array.isArray(body?.sourceWorkspaceIds)
+          ? body.sourceWorkspaceIds.map(String)
+          : [],
+        strategy: body?.strategy === 'flat' ? 'flat' : 'namespace',
+        mergedAppName: typeof body?.mergedAppName === 'string' ? body.mergedAppName : undefined,
+        includeTargetExistingFiles: body?.includeTargetExistingFiles !== false,
+      });
+      res.json(result);
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.post(
+    '/api/workspaces/:workspaceId/plan/delegate',
+    requireAgentAuth('write'),
+    async (req, res) => {
+      try {
+        const agent = (req as AuthedRequest).agent!;
+        const body = req.body as {
+          includeExternalAgents?: boolean;
+          includeHeadlessWorker?: boolean;
+        };
+        const result = await missionPlanner.autoDelegateDuties(agent, req.params.workspaceId, {
+          includeExternalAgents: body?.includeExternalAgents !== false,
+          includeHeadlessWorker: body?.includeHeadlessWorker !== false,
+        });
+        res.json(result);
+      } catch (err) {
+        sendStoreError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/plan/autopilot/start',
+    requireAgentAuth('execute'),
+    async (req, res) => {
+      try {
+        const agent = (req as AuthedRequest).agent!;
+        const body = req.body as {
+          runtimeMode?: EngineRuntimeMode;
+          allowExternalDelegation?: boolean;
+          fallbackToHeadlessIfIdle?: boolean;
+          autoDelegateFirst?: boolean;
+        };
+        const plan = await missionPlanner.startAutopilot(agent, req.params.workspaceId, {
+          runtimeMode: body?.runtimeMode === 'llm' ? 'llm' : 'headless',
+          allowExternalDelegation: body?.allowExternalDelegation !== false,
+          fallbackToHeadlessIfIdle: Boolean(body?.fallbackToHeadlessIfIdle),
+          autoDelegateFirst: Boolean(body?.autoDelegateFirst),
+          apiKey: process.env.GEMINI_API_KEY,
+        });
+        res.json({ plan });
+      } catch (err) {
+        sendStoreError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/plan/autopilot/pause',
+    requireAgentAuth('write'),
+    async (req, res) => {
+      try {
+        const agent = (req as AuthedRequest).agent!;
+        const plan = await missionPlanner.pauseAutopilot(agent, req.params.workspaceId);
+        res.json({ plan });
+      } catch (err) {
+        sendStoreError(res, err);
+      }
+    }
+  );
 
   app.put('/api/workspaces/:workspaceId/plan', requireAgentAuth('write'), async (req, res) => {
     try {
@@ -1067,6 +1362,7 @@ async function startServer() {
           status?: 'verified' | 'failed';
           outputSummary?: string;
           verifiedReceiptId?: string;
+          manualOverride?: boolean;
         };
         const status = body?.status === 'failed' ? 'failed' : 'verified';
         const result = await missionPlanner.completeDuty(
@@ -1080,6 +1376,7 @@ async function startServer() {
               typeof body?.verifiedReceiptId === 'string' && body.verifiedReceiptId.trim()
                 ? body.verifiedReceiptId.trim()
                 : undefined,
+            manualOverride: Boolean(body?.manualOverride),
           }
         );
         res.json(result);
@@ -1255,6 +1552,181 @@ async function startServer() {
       `attachment; filename="automind-selfhost-backup-${new Date().toISOString().slice(0, 10)}.json"`
     );
     res.json(snapshot);
+  });
+
+  // 1. Primitive Discovery & Composition Registry
+  app.get('/api/primitives', (_req, res) => {
+    const builtins = getBuiltinPrimitivesSummary();
+    const stored = primitiveComposer.listStoredPrimitives();
+    res.json({
+      builtinCount: builtins.length,
+      discoveredCount: stored.filter((p) => p.kind === 'discovered').length,
+      composedCount: stored.filter((p) => p.kind === 'composed').length,
+      builtins,
+      discovered: stored.filter((p) => p.kind === 'discovered'),
+      composed: stored.filter((p) => p.kind === 'composed'),
+    });
+  });
+
+  app.post('/api/primitives/compose', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const body = req.body as {
+        constituentIds?: string[];
+        customName?: string;
+        workspaceId?: string;
+      };
+      const ids = Array.isArray(body?.constituentIds)
+        ? body.constituentIds.map(String).filter(Boolean)
+        : [];
+      const builtins = getBuiltinPrimitivesSummary();
+      const stored = primitiveComposer.listStoredPrimitives();
+      const lookup = new Map<string, { name: string; tags: string[] }>();
+      for (const b of builtins) lookup.set(b.id, { name: b.name, tags: b.tags });
+      for (const s of stored) lookup.set(s.id, { name: s.name, tags: s.tags });
+
+      const validIds = ids.filter((id) => lookup.has(id));
+      if (validIds.length < 2) {
+        res.status(400).json({
+          error: 'Provide at least 2 valid primitive IDs to compose into a reusable capability.',
+        });
+        return;
+      }
+
+      const composed = await primitiveComposer.retainComposedCapability({
+        constituentIds: validIds,
+        constituentNames: validIds.map((id) => lookup.get(id)!.name),
+        tags: validIds.flatMap((id) => lookup.get(id)!.tags),
+        failureSignature: 'Operator-composed capability',
+        verificationCommand: 'manual-composition-registered',
+        customName: typeof body?.customName === 'string' ? body.customName : undefined,
+        workspaceId: typeof body?.workspaceId === 'string' ? body.workspaceId : undefined,
+      });
+      res.status(201).json({ primitive: composed });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to compose primitives.',
+      });
+    }
+  });
+
+  // 2. Requirements Interpreter & Regression Preservation
+  app.get('/api/workspaces/:workspaceId/requirements', requireAgentAuth('read'), (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      workspaceStore.getWorkspaceForAgent(agent, req.params.workspaceId, 'read');
+      const state = requirementsInterpreter.loadState(req.params.workspaceId);
+      res.json({ workspaceId: req.params.workspaceId, state });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.post(
+    '/api/workspaces/:workspaceId/requirements/interpret',
+    requireAgentAuth('write'),
+    async (req, res) => {
+      try {
+        const agent = (req as AuthedRequest).agent!;
+        workspaceStore.getWorkspaceForAgent(agent, req.params.workspaceId, 'write');
+        const body = req.body as {
+          request?: string;
+          requestText?: string;
+          prompt?: string;
+          preservePrevious?: boolean;
+        };
+        const rawRequest = String(body?.request || body?.requestText || body?.prompt || '');
+        const state = await requirementsInterpreter.interpretAndPreserve(
+          req.params.workspaceId,
+          rawRequest,
+          body?.preservePrevious !== false
+        );
+        res.status(201).json({ state });
+      } catch (err) {
+        sendStoreError(res, err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/workspaces/:workspaceId/requirements/verify',
+    requireAgentAuth('execute'),
+    async (req, res) => {
+      try {
+        const agent = (req as AuthedRequest).agent!;
+        const ws = workspaceStore.getWorkspaceForAgent(agent, req.params.workspaceId, 'read');
+        const body = req.body as {
+          request?: string;
+          requestText?: string;
+          filesOverride?: SolverFile[];
+        };
+        const files = Array.isArray(body?.filesOverride) ? body.filesOverride : ws.files;
+        const reqText =
+          typeof body?.request === 'string'
+            ? body.request
+            : typeof body?.requestText === 'string'
+            ? body.requestText
+            : undefined;
+        const state = await requirementsInterpreter.verifyRequirementsAgainstWorkspace(
+          req.params.workspaceId,
+          files,
+          reqText
+        );
+        res.json({ state });
+      } catch (err) {
+        sendStoreError(res, err);
+      }
+    }
+  );
+
+  // 3. Genuine Self-Build, Version Registration & Rollback
+  app.get('/api/system/self-build/versions', requireAgentAuth('admin'), (_req, res) => {
+    res.json(selfBuilder.listVersions());
+  });
+
+  app.post('/api/system/self-build', requireAgentAuth('admin'), async (req, res) => {
+    try {
+      const body = req.body as {
+        label?: string;
+        runFullBundleBuild?: boolean;
+        candidatePatches?: SolverFile[];
+      };
+      const report = await selfBuilder.runGenuineSelfBuild({
+        label: typeof body?.label === 'string' ? body.label : undefined,
+        runFullBundleBuild: body?.runFullBundleBuild !== false,
+        candidatePatches: Array.isArray(body?.candidatePatches)
+          ? body.candidatePatches
+          : undefined,
+      });
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Genuine self-build failed.',
+      });
+    }
+  });
+
+  app.post('/api/system/self-build/rollback', requireAgentAuth('admin'), async (req, res) => {
+    try {
+      const body = req.body as { versionId?: string };
+      const result = await selfBuilder.rollbackToVersion(String(body?.versionId || ''));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Rollback failed.',
+      });
+    }
+  });
+
+  // 4. Live Hardened Linux Execution Boundary Proof
+  app.post('/api/system/boundary-check', async (_req, res) => {
+    try {
+      const report = await verifyExecutionBoundary();
+      res.json(report);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Execution boundary check failed.',
+      });
+    }
   });
 
   if (!IS_PROD) {

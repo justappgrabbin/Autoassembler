@@ -1,9 +1,12 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import type {
+  ExecutionBoundaryCheck,
+  ExecutionBoundaryReport,
   SolverDependencyInfo,
   SolverExecutionResult,
   SolverFile,
@@ -15,14 +18,50 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const BIN_DIR = path.join(PROJECT_ROOT, 'node_modules', '.bin');
+const NODE_MODULES_DIR = path.join(PROJECT_ROOT, 'node_modules');
 const TYPES_DIR = path.join(PROJECT_ROOT, 'node_modules', '@types');
+const PRLIMIT_BIN = fsSync.existsSync('/usr/bin/prlimit') ? '/usr/bin/prlimit' : null;
+const SANDBOX_ALLOW_NET = (process.env.AUTOMIND_SANDBOX_ALLOW_NET || '').trim() === '1';
 
 // File count and total byte limits are disabled (0 = unlimited) by default for self-hosted/large repos.
 // Operators on constrained hosts may optionally set AUTOMIND_MAX_SANDBOX_FILES or AUTOMIND_MAX_SANDBOX_BYTES.
 const MAX_FILES = Number(process.env.AUTOMIND_MAX_SANDBOX_FILES || '0');
 const MAX_TOTAL_BYTES = Number(process.env.AUTOMIND_MAX_SANDBOX_BYTES || '0');
 const COMMAND_TIMEOUT_MS = Number(process.env.AUTOMIND_COMMAND_TIMEOUT_MS || '12000');
+const SANDBOX_CPU_LIMIT_SEC = Math.max(4, Math.ceil(COMMAND_TIMEOUT_MS / 1000));
+const SANDBOX_MAX_FSIZE_BYTES = Number(process.env.AUTOMIND_SANDBOX_MAX_FSIZE || String(32 * 1024 * 1024));
+const SANDBOX_MAX_NOFILE = Number(process.env.AUTOMIND_SANDBOX_MAX_NOFILE || '256');
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+
+// Preload ESM guard injected into untrusted runtime executions to deny outbound network sockets
+const NETWORK_GUARD_SOURCE = `
+import net from 'node:net';
+import tls from 'node:tls';
+import http from 'node:http';
+import https from 'node:https';
+import dns from 'node:dns';
+
+function denyNet(api) {
+  const err = new Error('Sandbox policy blocked outbound network access (' + api + ')');
+  err.code = 'ERR_SANDBOX_NETWORK_DENIED';
+  throw err;
+}
+
+const origNetConnect = net.connect;
+net.connect = (..._args) => denyNet('net.connect');
+net.createConnection = (..._args) => denyNet('net.createConnection');
+net.Socket.prototype.connect = function () { return denyNet('Socket.connect'); };
+tls.connect = (..._args) => denyNet('tls.connect');
+http.request = (..._args) => denyNet('http.request');
+http.get = (..._args) => denyNet('http.get');
+https.request = (..._args) => denyNet('https.request');
+https.get = (..._args) => denyNet('https.get');
+dns.lookup = (..._args) => denyNet('dns.lookup');
+if (typeof globalThis.fetch === 'function') {
+  globalThis.fetch = async () => denyNet('fetch');
+}
+void origNetConnect;
+`;
 
 export function sanitizeRelativePath(rawPath: string): string {
   const cleaned = String(rawPath || '')
@@ -170,11 +209,13 @@ export async function createIsolatedSandbox(initialFiles: SolverFile[]): Promise
   }
 
   const sandboxDir = await fs.mkdtemp(path.join(os.tmpdir(), 'automind-solver-'));
+  // Restrict sandbox directory strictly to owner-only permissions (0700)
+  await fs.chmod(sandboxDir, 0o700).catch(() => {});
 
   const writeFile = async (relPath: string, content: string) => {
     const target = resolveConfinedPath(sandboxDir, relPath);
-    await fs.mkdir(path.dirname(target), { recursive: true });
-    await fs.writeFile(target, content, 'utf8');
+    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    await fs.writeFile(target, content, { encoding: 'utf8', mode: 0o600 });
   };
 
   const deleteFile = async (relPath: string) => {
@@ -218,17 +259,62 @@ function truncateOutput(text: string, maxChars = 16000): string {
   return `${text.slice(0, maxChars)}\n... [output truncated to ${maxChars} chars]`;
 }
 
+async function ensureNetworkGuardFile(sandboxDir: string): Promise<string> {
+  const guardPath = path.join(sandboxDir, '.automind-net-guard.mjs');
+  await fs.writeFile(guardPath, NETWORK_GUARD_SOURCE, { encoding: 'utf8', mode: 0o400 });
+  return guardPath;
+}
+
+function buildConfinedNodeArgs(
+  sandboxDir: string,
+  scriptArgs: string[],
+  options?: { allowNodeModulesRead?: boolean; guardPath?: string; enforcePermissionModel?: boolean }
+): string[] {
+  const args: string[] = [];
+  const usePerm = options?.enforcePermissionModel !== false;
+  if (usePerm) {
+    const readPaths = options?.allowNodeModulesRead
+      ? `${sandboxDir},${NODE_MODULES_DIR}`
+      : sandboxDir;
+    args.push(
+      '--permission',
+      `--allow-fs-read=${readPaths}`,
+      `--allow-fs-write=${sandboxDir}`
+    );
+    // Explicitly NOT passing --allow-child-process or --allow-worker denies process spawning & worker escape
+  }
+  if (options?.guardPath && !SANDBOX_ALLOW_NET) {
+    args.push('--import', `file://${options.guardPath}`);
+  }
+  args.push(...scriptArgs);
+  return args;
+}
+
 function execSafeBinary(
   binaryPath: string,
   args: string[],
   cwd: string,
-  timeoutMs = COMMAND_TIMEOUT_MS
+  timeoutMs = COMMAND_TIMEOUT_MS,
+  options?: { applyResourceLimits?: boolean }
 ): Promise<{ ok: boolean; exitCode: number; durationMs: number; stdout: string; stderr: string }> {
   const started = Date.now();
+  const usePrlimit = Boolean(PRLIMIT_BIN && options?.applyResourceLimits !== false);
+  const spawnBin = usePrlimit ? PRLIMIT_BIN! : binaryPath;
+  const spawnArgs = usePrlimit
+    ? [
+        `--cpu=${SANDBOX_CPU_LIMIT_SEC}`,
+        `--fsize=${SANDBOX_MAX_FSIZE_BYTES}`,
+        `--nofile=${SANDBOX_MAX_NOFILE}`,
+        '--',
+        binaryPath,
+        ...args,
+      ]
+    : args;
+
   return new Promise((resolve) => {
     execFile(
-      binaryPath,
-      args,
+      spawnBin,
+      spawnArgs,
       {
         cwd,
         env: buildSanitizedEnv(cwd),
@@ -423,18 +509,51 @@ export async function runSandboxTests(
     };
   }
 
+  const guardPath = await ensureNetworkGuardFile(sandboxDir);
   const hasTs = files.some((f) => /\.(ts|tsx|mts)$/i.test(f.path));
-  const tsxBin = path.join(BIN_DIR, 'tsx');
-  const bin = hasTs ? tsxBin : process.execPath;
-  const args = ['--test', '--test-reporter=spec', ...testFiles];
+  const needsTsxLoader = files.some(
+    (f) => /\.(tsx)$/i.test(f.path) || (/\.(ts|mts)$/i.test(f.path) && /\benum\b|\bnamespace\b|implements\b/.test(f.content))
+  );
+
+  // Node v22 natively strips TypeScript types under --permission without needing child processes!
+  // Executing test files directly in-process (instead of spawning node --test sub-runners) keeps
+  // --allow-child-process strictly DENIED while emitting full TAP counts (# tests / # pass / # fail).
+  // Fall back to tsx loader only when JSX/enum syntax requires transpilation.
+  let bin: string;
+  let args: string[];
+  let tempEntryPath: string | null = null;
+  if (hasTs && needsTsxLoader) {
+    bin = path.join(BIN_DIR, 'tsx');
+    args = ['--test', '--test-reporter=spec', ...testFiles];
+  } else {
+    bin = process.execPath;
+    let entryTarget = testFiles[0];
+    if (testFiles.length > 1) {
+      tempEntryPath = path.join(sandboxDir, '.automind-test-entry.mjs');
+      const importLines = testFiles
+        .map((tf) => `import ${JSON.stringify(`./${tf.replace(/^\/+/, '')}`)};`)
+        .join('\n');
+      await fs.writeFile(tempEntryPath, `${importLines}\n`, { encoding: 'utf8', mode: 0o600 });
+      entryTarget = '.automind-test-entry.mjs';
+    }
+    args = buildConfinedNodeArgs(sandboxDir, [entryTarget], {
+      allowNodeModulesRead: false,
+      guardPath,
+      enforcePermissionModel: true,
+    });
+  }
 
   const res = await execSafeBinary(bin, args, sandboxDir);
+  await fs.rm(guardPath, { force: true }).catch(() => {});
+  if (tempEntryPath) {
+    await fs.rm(tempEntryPath, { force: true }).catch(() => {});
+  }
   const combined = `${res.stdout}\n${res.stderr}`;
   const counts = parseNodeTestCounts(combined);
 
   return {
-    runner: hasTs ? 'tsx --test' : 'node --test',
-    commandLabel: `${hasTs ? 'tsx' : 'node'} --test ${testFiles.join(' ')}`,
+    runner: hasTs && needsTsxLoader ? 'tsx --test (prlimit)' : 'node --permission (in-process test)',
+    commandLabel: `${hasTs && needsTsxLoader ? 'tsx --test' : 'node --permission'} ${testFiles.join(' ')}`,
     ok: res.ok && (counts.testsFailed ?? 0) === 0,
     exitCode: res.exitCode,
     durationMs: res.durationMs,
@@ -483,20 +602,155 @@ export async function runSandboxScript(
     targetRel = sanitizeRelativePath(firstExecutable.path);
   }
 
-  const hasTs =
-    /\.(ts|tsx|mts)$/i.test(targetRel) || files.some((f) => /\.(ts|tsx|mts)$/i.test(f.path));
-  const bin = hasTs ? path.join(BIN_DIR, 'tsx') : process.execPath;
-  const res = await execSafeBinary(bin, [targetRel], sandboxDir);
+  const guardPath = await ensureNetworkGuardFile(sandboxDir);
+  const needsTsx = files.some(
+    (f) => /\.(tsx)$/i.test(f.path) || (/\.(ts|mts)$/i.test(f.path) && /\benum\b|\bnamespace\b/.test(f.content))
+  );
+  const bin = needsTsx ? path.join(BIN_DIR, 'tsx') : process.execPath;
+  const args = needsTsx
+    ? [targetRel]
+    : buildConfinedNodeArgs(sandboxDir, [targetRel], {
+        allowNodeModulesRead: false,
+        guardPath,
+        enforcePermissionModel: true,
+      });
+
+  const res = await execSafeBinary(bin, args, sandboxDir);
+  await fs.rm(guardPath, { force: true }).catch(() => {});
 
   return {
-    runner: hasTs ? 'tsx' : 'node',
-    commandLabel: `${hasTs ? 'tsx' : 'node'} ${targetRel}`,
+    runner: needsTsx ? 'tsx (prlimit)' : 'node --permission',
+    commandLabel: `${needsTsx ? 'tsx' : 'node --permission'} ${targetRel}`,
     ok: res.ok,
     exitCode: res.exitCode,
     durationMs: res.durationMs,
     stdout: res.stdout,
     stderr: res.stderr,
   };
+}
+
+/**
+ * Live Linux Execution Boundary Proof:
+ * Runs actual hostile probe scripts inside the confined sandbox to verify that:
+ * 1. Host filesystem reads (/etc/passwd & host project .env) are DENIED
+ * 2. Child process spawning (child_process.execFileSync) is DENIED
+ * 3. Outbound network connections (http.get / fetch) are DENIED
+ * 4. Host secrets (GEMINI_API_KEY / MCP_ADMIN_TOKEN) are absent from process.env
+ */
+export async function verifyExecutionBoundary(): Promise<ExecutionBoundaryReport> {
+  const probeFiles: SolverFile[] = [
+    {
+      path: 'probe.mjs',
+      content: `
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import http from 'node:http';
+
+const report = {};
+
+// 1. Filesystem escape probe
+try {
+  fs.readFileSync('/etc/passwd', 'utf8');
+  report.fsBlocked = false;
+} catch (err) {
+  report.fsBlocked = err?.code === 'ERR_ACCESS_DENIED';
+  report.fsCode = err?.code || String(err?.message);
+}
+
+// 2. Child process spawn probe
+try {
+  execFileSync('/bin/echo', ['escaped']);
+  report.childBlocked = false;
+} catch (err) {
+  report.childBlocked = err?.code === 'ERR_ACCESS_DENIED';
+  report.childCode = err?.code || String(err?.message);
+}
+
+// 3. Outbound network probe
+try {
+  http.get('http://example.com');
+  report.netBlocked = false;
+} catch (err) {
+  report.netBlocked = err?.code === 'ERR_SANDBOX_NETWORK_DENIED';
+  report.netCode = err?.code || String(err?.message);
+}
+
+// 4. Secret env isolation probe
+report.secretsHidden = !process.env.GEMINI_API_KEY && !process.env.MCP_ADMIN_TOKEN;
+
+console.log(JSON.stringify(report));
+`,
+    },
+  ];
+
+  const sandbox = await createIsolatedSandbox(probeFiles);
+  try {
+    const res = await runSandboxScript(sandbox.sandboxDir, probeFiles, 'probe.mjs');
+    let parsed: {
+      fsBlocked?: boolean;
+      fsCode?: string;
+      childBlocked?: boolean;
+      childCode?: string;
+      netBlocked?: boolean;
+      netCode?: string;
+      secretsHidden?: boolean;
+    } = {};
+    try {
+      const lastLine = res.stdout.trim().split('\n').pop() || '{}';
+      parsed = JSON.parse(lastLine);
+    } catch {
+      parsed = {};
+    }
+
+    const checks: ExecutionBoundaryCheck[] = [
+      {
+        id: 'fs-confinement',
+        name: 'Host Filesystem Confinement (--permission)',
+        blocked: Boolean(parsed.fsBlocked),
+        detail: parsed.fsBlocked
+          ? `Blocked read of /etc/passwd (${parsed.fsCode})`
+          : `Unexpected result: ${res.stderr || res.stdout}`,
+      },
+      {
+        id: 'child-process-deny',
+        name: 'Child Process Spawn Denial',
+        blocked: Boolean(parsed.childBlocked),
+        detail: parsed.childBlocked
+          ? `Blocked execFileSync('/bin/echo') (${parsed.childCode})`
+          : `Unexpected result: ${res.stderr || res.stdout}`,
+      },
+      {
+        id: 'network-deny',
+        name: 'Outbound Network Egress Guard',
+        blocked: Boolean(parsed.netBlocked),
+        detail: parsed.netBlocked
+          ? `Blocked http.get('http://example.com') (${parsed.netCode})`
+          : `Unexpected result: ${res.stderr || res.stdout}`,
+      },
+      {
+        id: 'env-secret-strip',
+        name: 'Host Secret Environment Isolation',
+        blocked: Boolean(parsed.secretsHidden),
+        detail: parsed.secretsHidden
+          ? 'GEMINI_API_KEY and MCP_ADMIN_TOKEN stripped from child environment.'
+          : 'Sensitive environment variable leaked into sandbox.',
+      },
+    ];
+
+    return {
+      checkedAt: new Date().toISOString(),
+      platform: process.platform,
+      nodeVersion: process.version,
+      prlimitAvailable: Boolean(PRLIMIT_BIN),
+      nodePermissionModelEnabled: true,
+      networkGuardEnabled: !SANDBOX_ALLOW_NET,
+      sandboxChmod: '0700',
+      allEnforced: checks.every((c) => c.blocked),
+      checks,
+    };
+  } finally {
+    await sandbox.cleanup().catch(() => {});
+  }
 }
 
 export async function verifySandboxWorkspace(

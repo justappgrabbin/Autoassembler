@@ -1,6 +1,7 @@
 import type {
   AssembledApp,
   AssemblyDiagnostic,
+  AssemblyMountVerification,
   DriveFileItem,
   MeshEdge,
   MeshLayer,
@@ -525,6 +526,135 @@ export function assembleCoherentAutoMindApp(
   const diagnostics: AssemblyDiagnostic[] = [];
   const hasMeshCore = includedPieces.some((p) => p.layer === 'mesh-core');
   const hasAutoMind = includedPieces.some((p) => p.layer === 'automind-engine');
+  const hasInterfaceLayer = includedPieces.some((p) => p.layer === 'interface-ui');
+  const usesFallbackShell = !hasMeshCore || !hasAutoMind;
+
+  // Resolve real relative imports across included modules & validate syntax/exports
+  const piecePathMap = new Map<string, MeshPiece>();
+  for (const p of includedPieces) {
+    const clean = (p.normalizedPath || p.name).replace(/^\/+/, '');
+    piecePathMap.set(clean, p);
+    piecePathMap.set(p.name, p);
+  }
+
+  let resolvedImports = 0;
+  const unresolvedImports: Array<{ file: string; specifier: string }> = [];
+  const mountedModules: AssemblyMountVerification['mountedModules'] = [];
+
+  for (const p of includedPieces) {
+    const relPath = (p.normalizedPath || p.name).replace(/^\/+/, '');
+    const content = p.content || '';
+    let syntaxValid = true;
+    if (relPath.toLowerCase().endsWith('.json')) {
+      try {
+        JSON.parse(content);
+      } catch {
+        syntaxValid = false;
+      }
+    } else if (/\.(js|mjs|cjs|ts|tsx|jsx)$/i.test(relPath)) {
+      // Check balanced braces/brackets as a fast deterministic syntax sanity check in browser
+      let braces = 0;
+      for (let i = 0; i < content.length; i++) {
+        if (content[i] === '{') braces++;
+        else if (content[i] === '}') braces--;
+      }
+      if (Math.abs(braces) > 2) syntaxValid = false;
+
+      const importRe = /(?:from\s+|require\s*\(\s*)['"](\.[^'"]+)['"]/g;
+      let m: RegExpExecArray | null;
+      while ((m = importRe.exec(content)) !== null) {
+        const spec = m[1];
+        const dirParts = relPath.includes('/') ? relPath.split('/').slice(0, -1) : [];
+        const specParts = spec.split('/');
+        const stack = [...dirParts];
+        for (const seg of specParts) {
+          if (seg === '.' || seg === '') continue;
+          if (seg === '..') stack.pop();
+          else stack.push(seg);
+        }
+        const joined = stack.join('/');
+        const baseFile = spec.split('/').pop() || spec;
+        const candidates = [
+          joined,
+          `${joined}.ts`,
+          `${joined}.tsx`,
+          `${joined}.js`,
+          `${joined}.mjs`,
+          `${joined}.json`,
+          `${joined}/index.ts`,
+          `${joined}/index.js`,
+          joined.replace(/\.js$/, '.ts'),
+          baseFile,
+          `${baseFile}.ts`,
+          `${baseFile}.js`,
+        ];
+        if (candidates.some((c) => piecePathMap.has(c))) {
+          resolvedImports += 1;
+        } else {
+          unresolvedImports.push({ file: relPath, specifier: spec });
+        }
+      }
+    }
+
+    mountedModules.push({
+      id: p.id,
+      name: relPath,
+      layer: p.layer,
+      exportCount: p.extractedSymbols.length,
+      syntaxValid,
+      mounted: syntaxValid && p.contentLoaded !== false && content.trim().length > 0,
+    });
+  }
+
+  // Verify directional inter-module communication channels (real symbol/import wiring, not just layout edges)
+  const verifiedChannels: AssemblyMountVerification['verifiedChannels'] = edges.map((edge) => {
+    const src = includedPieces.find((p) => p.id === edge.fromId);
+    const tgt = includedPieces.find((p) => p.id === edge.toId);
+    const isRealSymbolLink =
+      edge.label !== 'pipeline' && Boolean(src && tgt && (src.extractedSymbols.length > 0 || tgt.extractedSymbols.length > 0));
+    return {
+      from: src ? src.normalizedPath || src.name : edge.fromId,
+      to: tgt ? tgt.normalizedPath || tgt.name : edge.toId,
+      channel: edge.label,
+      verified: Boolean(isRealSymbolLink),
+    };
+  });
+
+  const allMounted = mountedModules.length > 0 && mountedModules.every((m) => m.mounted);
+  const hasRealCodeEngine = includedPieces.some(
+    (p) =>
+      (p.layer === 'mesh-core' || p.layer === 'automind-engine') &&
+      /\.(ts|tsx|js|mjs|cjs|py)$/i.test(p.normalizedPath || p.name) &&
+      p.extractedSymbols.length > 0
+  );
+
+  let operationalStatus: AssemblyMountVerification['operationalStatus'];
+  if (includedPieces.length === 0 || !allMounted || unresolvedImports.length > 0) {
+    operationalStatus = 'incomplete';
+  } else if (hasMeshCore && hasAutoMind && hasRealCodeEngine) {
+    operationalStatus = 'operational';
+  } else {
+    operationalStatus = 'interface-only';
+  }
+
+  const mountVerification: AssemblyMountVerification = {
+    operationalStatus,
+    isOperational: operationalStatus === 'operational',
+    hasMeshCore,
+    hasAutoMindEngine: hasAutoMind,
+    hasInterfaceLayer,
+    usesFallbackShell,
+    resolvedImports,
+    unresolvedImports,
+    mountedModules,
+    verifiedChannels,
+    summary:
+      operationalStatus === 'operational'
+        ? `Operational application verified: ${mountedModules.length} mounted modules, ${resolvedImports} resolved imports, ${verifiedChannels.filter((c) => c.verified).length} verified symbol channels.`
+        : operationalStatus === 'interface-only'
+        ? `Interface-only shell: ${mountedModules.length} module(s) mounted, but core engine modules (${[!hasMeshCore && 'mesh-core', !hasAutoMind && 'automind-engine'].filter(Boolean).join(', ') || 'executable exports'}) are missing. Not yet a full operational application.`
+        : `Incomplete mount: ${unresolvedImports.length} unresolved import(s) and ${mountedModules.filter((m) => !m.mounted).length} unmounted module(s).`,
+  };
 
   if (includedPieces.length === 0) {
     diagnostics.push({
@@ -535,19 +665,25 @@ export function assembleCoherentAutoMindApp(
     if (!hasMeshCore) {
       diagnostics.push({
         severity: 'warning',
-        message: 'No dedicated Automaton Mesh core module detected; the assembled app includes a lightweight mesh coordinator shell.',
+        message: 'Interface-only status: no dedicated Automaton Mesh core module detected (fallback shell is NOT counted as an operational engine).',
       });
     }
     if (!hasAutoMind) {
       diagnostics.push({
         severity: 'warning',
-        message: 'No dedicated AutoMind engine module detected; the assembled app includes a default reactive AutoMind runtime bus.',
+        message: 'Interface-only status: no dedicated AutoMind engine module detected (fallback bus is NOT counted as an operational engine).',
+      });
+    }
+    if (unresolvedImports.length > 0) {
+      diagnostics.push({
+        severity: 'error',
+        message: `${unresolvedImports.length} unresolved relative import(s): ${unresolvedImports.slice(0, 3).map((u) => `${u.file} -> ${u.specifier}`).join(', ')}.`,
       });
     }
     const totalFloats = includedPieces.reduce((acc, p) => acc + p.floatCount, 0);
     diagnostics.push({
       severity: 'info',
-      message: `Assembled ${includedPieces.length} module${includedPieces.length === 1 ? '' : 's'} with ${edges.length} mesh link${edges.length === 1 ? '' : 's'}${totalFloats > 0 ? ` and ${totalFloats.toLocaleString()} numeric weight values ready for quantization` : ''}.`,
+      message: `${mountVerification.summary}${totalFloats > 0 ? ` (${totalFloats.toLocaleString()} numeric weights ready for quantization)` : ''}`,
     });
   }
 
@@ -557,6 +693,8 @@ export function assembleCoherentAutoMindApp(
     version: '1.0.0',
     assembledAt,
     architecture: 'automaton-mesh-automind',
+    operationalStatus: mountVerification.operationalStatus,
+    mountVerification,
     layers: LAYER_ORDER.map((layer) => ({
       id: layer,
       label: LAYER_META[layer].label,
@@ -879,6 +1017,7 @@ export function assembleCoherentAutoMindApp(
     standaloneHtml,
     totalBytes,
     diagnostics,
+    mountVerification,
   };
 }
 

@@ -16,6 +16,11 @@ import {
   sanitizeRelativePath,
   verifySandboxWorkspace,
 } from './assignmentSandbox.ts';
+import {
+  applyDeclarativeRule,
+  primitiveComposer,
+  type ExecutablePrimitive,
+} from './primitiveComposer.ts';
 
 export interface HeadlessRunInput {
   assignment: string;
@@ -637,10 +642,20 @@ export async function runHeadlessAssignment(
       )
     );
 
-    // 4. ITERATIVE CLOSED LOOP (Diagnose -> Compose -> Execute -> Verify -> Adapt/Correct)
+    // Build unified primitive pool: 11 built-ins + retained discovered primitives + distinct composed capabilities
+    const builtinExecs: ExecutablePrimitive[] = REPAIR_PRIMITIVES.map((p) => ({
+      ...p,
+      kind: 'builtin' as const,
+      constituentIds: [],
+    }));
+    const dynamicExecs = primitiveComposer.getExecutablePrimitives(builtinExecs);
+    const allPrimitives: ExecutablePrimitive[] = [...builtinExecs, ...dynamicExecs];
+
+    // 4. ITERATIVE CLOSED LOOP (Diagnose -> Compose -> Execute -> Verify -> Discover -> Retain)
     let verified = lastExec.ok;
     let iterationsUsed = 0;
     const triedPrimitiveIds = new Set<string>();
+    const succeededPrimitivesMeta: Array<{ id: string; name: string; kind: string; tags: string[] }> = [];
     let highestLevel: 1 | 2 | 3 | 4 | 5 = 1;
 
     for (let iter = 1; !verified && iter <= maxIterations; iter++) {
@@ -648,24 +663,119 @@ export async function runHeadlessAssignment(
       iterationsUsed = iter;
       const errText = `${lastExec.stderr}\n${lastExec.stdout}\n${assignment}`;
 
-      // Rank candidate primitives: prioritized learned primitives first, excluding already-failed ones
-      const candidates = REPAIR_PRIMITIVES.filter(
-        (prim) => !triedPrimitiveIds.has(prim.id) && prim.matches(errText, getCurrentFiles())
-      ).sort((a, b) => {
-        const aBoost = prioritizedPrimitiveIds.has(a.id) ? 1 : 0;
-        const bBoost = prioritizedPrimitiveIds.has(b.id) ? 1 : 0;
-        return bBoost - aBoost;
-      });
+      // Rank candidate primitives: prioritized learned + retained composed/discovered + built-ins
+      const candidates = allPrimitives
+        .filter((prim) => !triedPrimitiveIds.has(prim.id) && prim.matches(errText, getCurrentFiles()))
+        .sort((a, b) => {
+          const aScore =
+            (prioritizedPrimitiveIds.has(a.id) ? 4 : 0) +
+            (a.kind === 'composed' ? 2 : a.kind === 'discovered' ? 1 : 0);
+          const bScore =
+            (prioritizedPrimitiveIds.has(b.id) ? 4 : 0) +
+            (b.kind === 'composed' ? 2 : b.kind === 'discovered' ? 1 : 0);
+          return bScore - aScore;
+        });
 
       const phaseCap = iter === 1 ? 'diagnose' : 'correct';
       if (candidates.length === 0) {
+        // NATIVE PRIMITIVE DISCOVERY: synthesize, sandbox-test, and retain brand-new executable primitives!
+        const discoveredProposals = primitiveComposer.proposeCandidatePrimitives(
+          errText,
+          getCurrentFiles()
+        );
+        let discoveredSuccess = false;
+
+        for (const proposal of discoveredProposals) {
+          checkAborted();
+          const updates = applyDeclarativeRule(proposal.rule, getCurrentFiles());
+          if (updates.length === 0) continue;
+
+          const preDiscoverySnapshot = new Map<string, string>(
+            getCurrentFiles().map((f) => [f.path, f.content])
+          );
+          const proposalDiffs: SolverFileDiff[] = [];
+
+          for (const u of updates) {
+            const safePath = sanitizeRelativePath(u.path);
+            const existing = currentFileMap.get(safePath);
+            await sandbox.writeFile(safePath, u.content);
+            proposalDiffs.push(computeFileDiff(safePath, existing?.content, u.content));
+            currentFileMap.set(safePath, {
+              path: safePath,
+              content: u.content,
+              pieceId: existing?.pieceId,
+            });
+          }
+
+          operationsCount++;
+          const testExec = await verifySandboxWorkspace(
+            sandbox.sandboxDir,
+            getCurrentFiles(),
+            verifyMode,
+            input.targetFile
+          );
+          const prevFails = lastExec.testsFailed ?? (lastExec.ok ? 0 : 999);
+          const nextFails = testExec.testsFailed ?? (testExec.ok ? 0 : 999);
+
+          if (testExec.ok || nextFails < prevFails) {
+            const retained = await primitiveComposer.retainDiscoveredPrimitive({
+              name: proposal.name,
+              tags: proposal.tags,
+              description: proposal.description,
+              rule: proposal.rule,
+              failureSignature: errText.slice(0, 220),
+              verificationCommand: testExec.commandLabel,
+            });
+            triedPrimitiveIds.add(retained.id);
+            primitivesAttempted.push(retained.id);
+            primitivesSucceeded.push(retained.id);
+            succeededPrimitivesMeta.push({
+              id: retained.id,
+              name: retained.name,
+              kind: 'discovered',
+              tags: retained.tags,
+            });
+            highestLevel = 5;
+            lastExec = testExec;
+            discoveredSuccess = true;
+
+            emit(
+              makeEvent(
+                'compose',
+                'passed',
+                iter,
+                `Discovered & verified new native primitive: "${retained.name}"`,
+                `${retained.description} (Retained as ${retained.id} for reuse without LLM).`,
+                { diffs: proposalDiffs, execution: testExec }
+              )
+            );
+
+            if (testExec.ok) {
+              verified = true;
+            }
+            break;
+          } else {
+            // Rollback failed discovery candidate cleanly
+            for (const [p, content] of preDiscoverySnapshot.entries()) {
+              await sandbox.writeFile(p, content);
+              const cur = currentFileMap.get(p);
+              if (cur) currentFileMap.set(p, { ...cur, content });
+            }
+            failedApproaches.push(`discovery(${proposal.name}): did not reduce failures`);
+          }
+        }
+
+        if (discoveredSuccess) {
+          continue;
+        }
+
         emit(
           makeEvent(
             phaseCap,
             'failed',
             iter,
-            'No additional deterministic primitives matched this failure',
-            'All matching zero-LLM primitives have been exhausted. Switch to "With LLM" mode for open-ended code synthesis, or inspect the compiler/test output directly.'
+            'No additional built-in, retained, or discovered primitives resolved this failure',
+            `Tried ${primitivesAttempted.length} primitives and ${discoveredProposals.length} synthesized discovery candidate(s). Inspect diagnostics or run With LLM mode for open-ended synthesis.`
           )
         );
         break;
@@ -677,13 +787,13 @@ export async function runHeadlessAssignment(
           'passed',
           iter,
           `Matched ${candidates.length} native ${candidates.length === 1 ? 'primitive' : 'primitives'} (cycle ${iter})`,
-          candidates.map((c) => `${c.name}: ${c.description}`).join('\n')
+          candidates.map((c) => `[${c.kind}] ${c.name}: ${c.description}`).join('\n')
         )
       );
 
       // Apply matched primitives and track before/after diffs
       const iterDiffs: SolverFileDiff[] = [];
-      const appliedThisCycle: RepairPrimitive[] = [];
+      const appliedThisCycle: ExecutablePrimitive[] = [];
       const preCycleSnapshot = new Map<string, string>(
         getCurrentFiles().map((f) => [f.path, f.content])
       );
@@ -757,7 +867,15 @@ export async function runHeadlessAssignment(
       const nextFailCount = nextExec.testsFailed ?? (nextExec.ok ? 0 : 999);
 
       if (nextExec.ok || nextFailCount < prevFailCount) {
-        for (const prim of appliedThisCycle) primitivesSucceeded.push(prim.id);
+        for (const prim of appliedThisCycle) {
+          primitivesSucceeded.push(prim.id);
+          succeededPrimitivesMeta.push({
+            id: prim.id,
+            name: prim.name,
+            kind: prim.kind,
+            tags: prim.tags,
+          });
+        }
         lastExec = nextExec;
       } else {
         // Adaptation: rollback unproductive edits and record failed approach
@@ -809,25 +927,47 @@ export async function runHeadlessAssignment(
       }
     }
 
-    // 5. LEARN (retain generalized primitive composition + failed approaches)
+    // 5. LEARN & COMPOSE (retain distinct composed capabilities + generalized lessons)
     let learnedSolution: LearnedSolution | undefined;
     if (verified && primitivesSucceeded.length > 0) {
-      const usedPrims = REPAIR_PRIMITIVES.filter((p) => primitivesSucceeded.includes(p.id));
+      // Whenever >=2 atomic/discovered primitives succeed together, retain them as a distinct Composed Capability
+      const atomicConstituents = succeededPrimitivesMeta.filter((m) => m.kind !== 'composed');
+      const uniqueConstituentIds = Array.from(new Set(atomicConstituents.map((m) => m.id)));
+      let composedRecordId: string | undefined;
+      if (uniqueConstituentIds.length >= 2) {
+        try {
+          const composedRec = await primitiveComposer.retainComposedCapability({
+            constituentIds: uniqueConstituentIds,
+            constituentNames: uniqueConstituentIds.map(
+              (id) => atomicConstituents.find((m) => m.id === id)?.name || id
+            ),
+            tags: atomicConstituents.flatMap((m) => m.tags),
+            failureSignature: baselineError.trim().slice(0, 220) || 'Composed headless repair',
+            verificationCommand: lastExec.commandLabel,
+          });
+          composedRecordId = composedRec.id;
+        } catch {
+          // Non-fatal registry write error
+        }
+      }
+
+      const usedNames = Array.from(new Set(succeededPrimitivesMeta.map((m) => m.name)));
+      const usedTags = Array.from(new Set(succeededPrimitivesMeta.flatMap((m) => m.tags)));
       learnedSolution = {
         id: `hmem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         title:
-          usedPrims.length === 1
-            ? usedPrims[0].name
-            : `Composed Repair (${usedPrims.length} Primitives)`,
+          usedNames.length === 1
+            ? usedNames[0]
+            : `Composed Capability (${usedNames.length} Primitives${composedRecordId ? ` · ${composedRecordId}` : ''})`,
         problemPattern: assignment.slice(0, 160),
         errorSignature: baselineError.trim().slice(0, 220) || 'Headless verification repair',
-        fixStrategy: usedPrims.map((p) => `${p.name}: ${p.description}`).join(' | '),
-        tags: Array.from(new Set(['headless', ...usedPrims.flatMap((p) => p.tags)])).slice(0, 6),
+        fixStrategy: usedNames.join(' + '),
+        tags: Array.from(new Set(['headless', ...usedTags])).slice(0, 6),
         verificationSummary: `${lastExec.commandLabel} · exit 0 (${lastExec.durationMs}ms)`,
         createdAt: new Date().toISOString(),
         timesReused: 0,
         learningLevel: highestLevel,
-        primitiveIds: usedPrims.map((p) => p.id),
+        primitiveIds: Array.from(new Set([...primitivesSucceeded, ...(composedRecordId ? [composedRecordId] : [])])),
         failedApproaches: failedApproaches.length > 0 ? failedApproaches : undefined,
       };
 
@@ -899,3 +1039,16 @@ export async function runHeadlessAssignment(
     await sandbox.cleanup();
   }
 }
+
+export function getBuiltinPrimitivesSummary() {
+  return REPAIR_PRIMITIVES.map((p) => ({
+    id: p.id,
+    name: p.name,
+    kind: 'builtin' as const,
+    level: p.level,
+    tags: p.tags,
+    description: p.description,
+    constituentIds: [] as string[],
+  }));
+}
+
