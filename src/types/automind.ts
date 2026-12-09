@@ -546,6 +546,7 @@ export interface PersistedWorkspaceSnapshot {
     | 'assembler'
     | 'solver'
     | 'capabilities'
+    | 'morphology'
     | 'test'
     | 'requests'
     | 'quantizer'
@@ -974,6 +975,292 @@ export interface AssemblyMountVerification {
   }>;
   summary: string;
 }
+
+// 7. Subject-Relative Registration, Bantu Morphology, Semantic SpaceTime & Dual Polyhedral Assembly
+
+export type HumanDesignCenter =
+  | 'head'
+  | 'ajna'
+  | 'throat'
+  | 'g'
+  | 'heart'
+  | 'solar-plexus'
+  | 'sacral'
+  | 'spleen'
+  | 'root';
+
+export type HumanDesignType =
+  | 'Manifestor'
+  | 'Generator'
+  | 'Manifesting Generator'
+  | 'Projector'
+  | 'Reflector';
+
+export type HumanDesignAuthority =
+  | 'Emotional'
+  | 'Sacral'
+  | 'Splenic'
+  | 'Ego'
+  | 'Self-Projected'
+  | 'Mental / Environmental'
+  | 'Lunar';
+
+export type HumanDesignDefinition =
+  | 'Single'
+  | 'Split'
+  | 'Triple Split'
+  | 'Quadruple Split'
+  | 'None';
+
+export type DimensionAxis = 'signal' | 'form' | 'kinetics' | 'relation' | 'space';
+
+export type BantuConcordClass =
+  | 'cl1-subject'    // m-/wa- : Human subjects & autonomous agents
+  | 'cl3-channel'    // m-/mi- : Flows, channels, pathways & streams
+  | 'cl5-pod'        // ji-/ma- : Pods, workspaces & collective containers
+  | 'cl7-tool'       // ki-/vi- : Executable tools, modules & repair primitives
+  | 'cl9-gate'       // n-/n-  : Positional Gates, signals & triggers
+  | 'cl11-knowledge' // u-     : Abstract knowledge, missions & learned memory
+  | 'cl15-process'   // ku-    : Verbal operations, builds & transformations
+  | 'cl16-space';    // pa-/ku-/mu- : Locative Space & Ontological coordinates
+
+export type BantuVerbalExtension =
+  | 'causative'   // -ish- : elevates passive constituent into driver/executor
+  | 'applicative' // -i-   : directs expression toward the Human Subject (Space) or Mission
+  | 'reciprocal'  // -an-  : establishes symmetric mutual exchange between peers/pods
+  | 'stative'     // -ik-  : wraps constituent in verifiable/inspectable readiness state
+  | 'passive'     // -w-   : configures constituent as receptive listener/sink
+  | 'reversive';  // -u-   : inverts/unmounts a prior extension cleanly
+
+export type MorphologicalOperationKind =
+  | 'agreement'
+  | 'composition'
+  | 'extraction'
+  | 'extension'
+  | 'inheritance'
+  | 'addition'
+  | 'deletion'
+  | 'transformation';
+
+export type SemanticSpacetimeRelation = 'CONTAINS' | 'FOLLOWS' | 'NEAR' | 'EXPRESSES';
+
+export type ConstituentKind =
+  | 'human'
+  | 'pod'
+  | 'application'
+  | 'gate'
+  | 'tool'
+  | 'knowledge'
+  | 'executable'
+  | 'primitive'
+  | 'formation';
+
+export interface HumanDesignGateActivation {
+  gate: number; // 1..64
+  line: number; // 1..6
+  planet: string;
+  polarity: 'personality' | 'design';
+  center: HumanDesignCenter;
+  axis: Exclude<DimensionAxis, 'space'>;
+  gateName: string;
+}
+
+export interface HumanDesignChannel {
+  id: string; // e.g. "1-8"
+  gateA: number;
+  gateB: number;
+  name: string;
+  centers: [HumanDesignCenter, HumanDesignCenter];
+  circuit: 'Individual' | 'Collective' | 'Tribal' | 'Integration';
+}
+
+export interface HumanDesignChart {
+  birthDate?: string;
+  birthTime?: string;
+  birthLocation?: string;
+  type: HumanDesignType;
+  authority: HumanDesignAuthority;
+  profile: string; // e.g. "4/6"
+  definition: HumanDesignDefinition;
+  incarnationCross: string;
+  definedCenters: HumanDesignCenter[];
+  openCenters: HumanDesignCenter[];
+  activations: HumanDesignGateActivation[];
+  activeGates: number[];
+  channels: HumanDesignChannel[];
+}
+
+export interface DimensionalProjection {
+  axis: Exclude<DimensionAxis, 'space'>;
+  label: string;
+  concordClass: BantuConcordClass;
+  activeGates: number[];
+  weight: number;
+  orientationSummary: string;
+}
+
+export interface SubjectSpaceRegistration {
+  id: string;
+  displayName: string;
+  ontologicalAddress: string;
+  registeredAt: string;
+  updatedAt: string;
+  positionIndex: 5; // Space — the 5th subject-relative position
+  concordClass: 'cl1-subject';
+  chart: HumanDesignChart;
+  dimensionalProjections: DimensionalProjection[];
+  agencyPolicy: {
+    allowIndirectComposition: boolean;
+    requireHumanApprovalForExternalMount: boolean;
+    excludedConstituentIds: string[];
+  };
+}
+
+export interface AcquiredPropertyRecord {
+  key: string;
+  value: string;
+  fromConstituentId: string;
+  fromAddress: string;
+  viaOperation: MorphologicalOperationKind;
+  viaPosition: string; // e.g. Gate 8 / cl7-tool
+  hopDepth: number;
+  acquiredAt: string;
+}
+
+export interface MorphologicalProvenanceStep {
+  id: string;
+  timestamp: string;
+  operation: MorphologicalOperationKind;
+  extension?: BantuVerbalExtension;
+  actorSubjectId?: string;
+  sourceIds: string[];
+  positionUsed: string;
+  summary: string;
+}
+
+export interface MorphologicalConstituent {
+  id: string;
+  name: string;
+  kind: ConstituentKind;
+  ontologicalAddress: string;
+  axis: DimensionAxis;
+  rootConcord: BantuConcordClass;
+  acquiredConcords: BantuConcordClass[];
+  gates: number[];
+  extensions: BantuVerbalExtension[];
+  intrinsicProperties: Record<string, string>;
+  acquiredProperties: AcquiredPropertyRecord[];
+  originSource: 'workspace' | 'primitive' | 'learned-solution' | 'agent-pod' | 'gate-mesh' | 'custom' | 'composed';
+  sourceRef?: string;
+  executableCode?: string;
+  exportedSymbols: string[];
+  constituentLineageIds: string[]; // Preserves constituent identity & differentiation
+  provenance: MorphologicalProvenanceStep[];
+  active: boolean;
+}
+
+export interface SemanticSpacetimeLink {
+  id: string;
+  fromId: string;
+  fromAddress: string;
+  toId: string;
+  toAddress: string;
+  relation: SemanticSpacetimeRelation;
+  label: string;
+  positionBridge: string; // Gate, Concord class, or Dual face/vertex bridge
+  hopDepth: number;
+  operational: boolean;
+}
+
+export type PolyhedronKind = 'dodecahedron' | 'icosahedron';
+
+export interface DualPolyhedronElement {
+  index: number; // 0..11 (dodeca faces / icosa vertices) or 0..19 (dodeca vertices / icosa faces)
+  role: 'face' | 'vertex';
+  ontologicalAddress: string;
+  label: string;
+  axis: DimensionAxis;
+  coords3d: [number, number, number];
+  constituentIds: string[];
+  dualPartnerIndex: number; // Exact face <-> vertex bijection in reciprocal polyhedron
+  encapsulatedChildLevelId?: string;
+  preservedLineageCount: number;
+}
+
+export interface DualPolyhedronEdge {
+  fromIndex: number;
+  toIndex: number;
+  sstRelation: SemanticSpacetimeRelation;
+  bridgeLabel: string;
+}
+
+export interface DualPolyhedronLevel {
+  level: number; // 0, 1, 2...
+  levelId: string;
+  geometry: PolyhedronKind;
+  ontologicalAddress: string;
+  parentLevelId?: string;
+  faceCount: number;   // 12 for dodecahedron, 20 for icosahedron
+  vertexCount: number; // 20 for dodecahedron, 12 for icosahedron
+  edgeCount: number;   // 30 for both (exact Euler duality V-E+F=2)
+  eulerCharacteristic: number;
+  vertices: DualPolyhedronElement[];
+  faces: DualPolyhedronElement[];
+  edges: DualPolyhedronEdge[];
+  preservedConstituentIds: string[];
+  summary: string;
+}
+
+export interface LocalFormationHop {
+  round: number;
+  constituentAId: string;
+  constituentAName: string;
+  constituentBId: string;
+  constituentBName: string;
+  agreementType: 'direct-concord' | 'harmonic-gate' | 'acquired-indirect';
+  bridgePosition: string;
+  propertyTransferred: string;
+  resultConstituentId: string;
+  note: string;
+}
+
+export interface ConstitutedFormationReport {
+  id: string;
+  createdAt: string;
+  subjectId: string;
+  subjectName: string;
+  subjectAddress: string;
+  workspaceId: string;
+  mission: string;
+  missionAddress: string;
+  decentralizedRounds: number;
+  directBindingsCount: number;
+  indirectBindingsCount: number;
+  hops: LocalFormationHop[];
+  participatingConstituents: MorphologicalConstituent[];
+  sstLinks: SemanticSpacetimeLink[];
+  dualHierarchy: DualPolyhedronLevel[];
+  constitutedAppName: string;
+  constitutedFiles: SolverFile[];
+  sandboxVerification?: {
+    ok: boolean;
+    runner: string;
+    commandLabel: string;
+    testsPassed?: number;
+    testsTotal?: number;
+    durationMs: number;
+    summary: string;
+  };
+  integrityChecks: {
+    identityPreserved: boolean;
+    differentiationPreserved: boolean;
+    provenancePreserved: boolean;
+    indirectCompositionProven: boolean;
+    dualRecursionEulerValid: boolean;
+    humanAgencyActive: boolean;
+  };
+}
+
 
 
 

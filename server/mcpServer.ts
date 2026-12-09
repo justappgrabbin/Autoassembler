@@ -26,6 +26,7 @@ import { missionPlanner } from './plannerEngine.ts';
 import { primitiveComposer } from './primitiveComposer.ts';
 import { requirementsInterpreter } from './requirementsInterpreter.ts';
 import { selfBuilder } from './selfBuilder.ts';
+import { morphologicalEngine } from './morphologicalEngine.ts';
 import {
   type AuthenticatedAgent,
   ForbiddenError,
@@ -174,6 +175,26 @@ const MCP_TOOL_DIRECTORY: McpToolSummary[] = [
     name: 'system_boundary_check',
     description:
       'Execute live hostile probes inside the hardened Linux sandbox to prove filesystem, child-process, network, and secret isolation.',
+  },
+  {
+    name: 'morphology_register_subject',
+    description:
+      'Register an individual human in Space (Position 5) using their Human Design chart, establishing Ontological Address, Channels, and 4-dimensional projections.',
+  },
+  {
+    name: 'morphology_operate',
+    description:
+      'Execute any of the 8 Bantu morphological operations (agreement, composition, extraction, extension, inheritance, addition, deletion, transformation) on active constituents.',
+  },
+  {
+    name: 'morphology_constitute_app',
+    description:
+      'Run decentralized multi-hop local formation and constitute a verified executable application relative to a registered human Subject Space and Mission.',
+  },
+  {
+    name: 'morphology_dual_transform',
+    description:
+      'Step a constituted formation through the reciprocal Dodecahedron <-> Icosahedron dual transform while preserving internal organization and lineage.',
   },
 ];
 
@@ -1298,6 +1319,192 @@ class AutoMindMcpHost {
         try {
           const report = await verifyExecutionBoundary();
           return formatToolResult(report);
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 28. morphology_register_subject
+    server.registerTool(
+      'morphology_register_subject',
+      {
+        description:
+          'Register an individual human in Space (Position 5) via their Human Design chart (birth data or explicit Gates/Lines), establishing Ontological Address and 4D projections.',
+        inputSchema: {
+          displayName: z.string().min(1).describe('Name of the human occupying Space (Position 5).'),
+          birthDate: z.string().optional().describe('Optional YYYY-MM-DD birth date.'),
+          birthTime: z.string().optional().describe('Optional HH:MM birth time.'),
+          birthLocation: z.string().optional().describe('Optional birth city/region.'),
+          explicitProfile: z.string().optional().describe('Optional Human Design profile (e.g. "4/6").'),
+          explicitGates: z
+            .array(
+              z.object({
+                gate: z.number().int().min(1).max(64),
+                line: z.number().int().min(1).max(6).optional(),
+                polarity: z.enum(['personality', 'design']).optional(),
+                planet: z.string().optional(),
+              })
+            )
+            .optional()
+            .describe('Optional explicit Human Design Gate activations (1-64).'),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('write') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Registering a subject requires write scope.');
+          }
+          const subject = await morphologicalEngine.registerSubject({
+            displayName: args.displayName,
+            birthDate: args.birthDate,
+            birthTime: args.birthTime,
+            birthLocation: args.birthLocation,
+            explicitProfile: args.explicitProfile,
+            explicitGates: args.explicitGates,
+          });
+          return formatToolResult({ ok: true, subject });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 29. morphology_operate
+    server.registerTool(
+      'morphology_operate',
+      {
+        description:
+          'Execute one of the 8 Bantu morphological operations (agreement, composition, extraction, extension, inheritance, addition, deletion, transformation) on active system constituents.',
+        inputSchema: {
+          operation: z.enum([
+            'agreement',
+            'composition',
+            'extraction',
+            'extension',
+            'inheritance',
+            'addition',
+            'deletion',
+            'transformation',
+          ]),
+          primaryId: z.string().min(1),
+          secondaryId: z.string().optional(),
+          subjectId: z.string().optional(),
+          workspaceId: z.string().optional(),
+          extension: z
+            .enum(['causative', 'applicative', 'reciprocal', 'stative', 'passive', 'reversive'])
+            .optional(),
+          targetConcord: z
+            .enum([
+              'cl1-subject',
+              'cl3-channel',
+              'cl5-pod',
+              'cl7-tool',
+              'cl9-gate',
+              'cl11-knowledge',
+              'cl15-process',
+              'cl16-space',
+            ])
+            .optional(),
+          propertyKey: z.string().optional(),
+          propertyValue: z.string().optional(),
+          extractSymbol: z.string().optional(),
+          gateNumber: z.number().int().min(1).max(64).optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('write') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Morphological operations require write scope.');
+          }
+          const wsId = resolveWorkspaceId(args.workspaceId);
+          workspaceStore.getWorkspaceForAgent(agent, wsId, 'read');
+          const outcome = await morphologicalEngine.executeMorphologicalOperation({
+            ...args,
+            workspaceId: wsId,
+          });
+          return formatToolResult({ ok: true, ...outcome });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 30. morphology_constitute_app
+    server.registerTool(
+      'morphology_constitute_app',
+      {
+        description:
+          'Run decentralized local formation and constitute an executable, sandbox-verified application relative to a registered human Subject (Space) and Mission.',
+        inputSchema: {
+          subjectId: z.string().min(1).describe('Registered subject ID.'),
+          mission: z.string().min(3).describe('Mission establishing the purpose of composition.'),
+          workspaceId: z.string().optional(),
+          maxRounds: z.number().int().min(2).max(5).optional(),
+          dualDepth: z.number().int().min(2).max(4).optional(),
+          verifyInSandbox: z.boolean().optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('execute') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Constituting and verifying an application requires execute scope.');
+          }
+          const wsId = resolveWorkspaceId(args.workspaceId);
+          const ws = workspaceStore.getWorkspaceForAgent(agent, wsId, 'read');
+          const formation = await morphologicalEngine.constituteSubjectMissionApp({
+            subjectId: args.subjectId,
+            mission: args.mission,
+            workspaceId: wsId,
+            workspaceFilesOverride: ws.files,
+            maxRounds: args.maxRounds,
+            dualDepth: args.dualDepth,
+            verifyInSandbox: args.verifyInSandbox !== false,
+          });
+          return formatToolResult({
+            ok: true,
+            formationId: formation.id,
+            subjectAddress: formation.subjectAddress,
+            missionAddress: formation.missionAddress,
+            directBindingsCount: formation.directBindingsCount,
+            indirectBindingsCount: formation.indirectBindingsCount,
+            dualLevels: formation.dualHierarchy.length,
+            integrityChecks: formation.integrityChecks,
+            sandboxVerification: formation.sandboxVerification,
+            filePaths: formation.constitutedFiles.map((f) => f.path),
+          });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 31. morphology_dual_transform
+    server.registerTool(
+      'morphology_dual_transform',
+      {
+        description:
+          'Recursively lift an existing formation through the reciprocal Dodecahedron <-> Icosahedron dual transform while preserving internal organization and lineage.',
+        inputSchema: {
+          formationId: z.string().min(1).describe('Formation ID to lift to the next dual level.'),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('write') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Dual geometry transforms require write scope.');
+          }
+          const result = await morphologicalEngine.stepDualRecursion(args.formationId);
+          return formatToolResult({
+            ok: true,
+            formationId: result.formation.id,
+            newLevel: result.newLevel,
+            totalLevels: result.formation.dualHierarchy.length,
+          });
         } catch (err) {
           return formatToolError(err);
         }

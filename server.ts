@@ -20,6 +20,12 @@ import {
 import { primitiveComposer } from './server/primitiveComposer.ts';
 import { requirementsInterpreter } from './server/requirementsInterpreter.ts';
 import { selfBuilder } from './server/selfBuilder.ts';
+import {
+  BANTU_CONCORD_META,
+  BANTU_EXTENSION_META,
+  HUMAN_DESIGN_CHANNELS,
+  morphologicalEngine,
+} from './server/morphologicalEngine.ts';
 import { runAcceptanceProofSuite } from './server/acceptanceSuite.ts';
 import { mcpHost } from './server/mcpServer.ts';
 import {
@@ -1725,6 +1731,276 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Execution boundary check failed.',
+      });
+    }
+  });
+
+  // 5. Subject-Relative Registration, Bantu Morphology, Semantic SpaceTime & Dual Polyhedral Assembly
+  app.get('/api/morphology/state', requireAgentAuth('read'), (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const workspaceId =
+        typeof req.query.workspaceId === 'string' && req.query.workspaceId.trim()
+          ? req.query.workspaceId.trim()
+          : workspaceStore.getDefaultWorkspaceId();
+      const ws = workspaceStore.getWorkspaceForAgent(agent, workspaceId, 'read');
+      const subjectId =
+        typeof req.query.subjectId === 'string' && req.query.subjectId.trim()
+          ? req.query.subjectId.trim()
+          : undefined;
+      const subjects = morphologicalEngine.listSubjects();
+      const activeSubject = subjectId
+        ? subjects.find((s) => s.id === subjectId)
+        : subjects[0];
+      const constituents = morphologicalEngine.collectLiveSystemConstituents({
+        workspaceId,
+        workspaceFilesOverride: ws.files,
+        subject: activeSubject,
+      });
+      res.json({
+        workspaceId,
+        subjects,
+        constituents,
+        formations: morphologicalEngine.listFormations(),
+        bantuConcords: BANTU_CONCORD_META,
+        bantuExtensions: BANTU_EXTENSION_META,
+        channelCount: HUMAN_DESIGN_CHANNELS.length,
+      });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.post('/api/morphology/subjects', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const body = req.body as {
+        displayName?: string;
+        birthDate?: string;
+        birthTime?: string;
+        birthLocation?: string;
+        explicitGates?: Array<{
+          gate: number;
+          line?: number;
+          polarity?: 'personality' | 'design';
+          planet?: string;
+        }>;
+        explicitProfile?: string;
+        allowIndirectComposition?: boolean;
+        requireHumanApprovalForExternalMount?: boolean;
+      };
+      const subject = await morphologicalEngine.registerSubject({
+        displayName: String(body?.displayName || ''),
+        birthDate: typeof body?.birthDate === 'string' ? body.birthDate : undefined,
+        birthTime: typeof body?.birthTime === 'string' ? body.birthTime : undefined,
+        birthLocation: typeof body?.birthLocation === 'string' ? body.birthLocation : undefined,
+        explicitGates: Array.isArray(body?.explicitGates) ? body.explicitGates : undefined,
+        explicitProfile:
+          typeof body?.explicitProfile === 'string' ? body.explicitProfile : undefined,
+        allowIndirectComposition: body?.allowIndirectComposition,
+        requireHumanApprovalForExternalMount: body?.requireHumanApprovalForExternalMount,
+      });
+      res.status(201).json({ subject });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to register human subject.',
+      });
+    }
+  });
+
+  app.patch('/api/morphology/subjects/:subjectId/agency', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const body = req.body as {
+        allowIndirectComposition?: boolean;
+        requireHumanApprovalForExternalMount?: boolean;
+        excludedConstituentIds?: string[];
+      };
+      const subject = await morphologicalEngine.updateSubjectAgency(req.params.subjectId, {
+        allowIndirectComposition: body?.allowIndirectComposition,
+        requireHumanApprovalForExternalMount: body?.requireHumanApprovalForExternalMount,
+        excludedConstituentIds: body?.excludedConstituentIds,
+      });
+      res.json({ subject });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to update agency policy.',
+      });
+    }
+  });
+
+  app.delete('/api/morphology/subjects/:subjectId', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const removed = await morphologicalEngine.deleteSubject(req.params.subjectId);
+      if (!removed) {
+        res.status(404).json({ error: 'Subject registration not found.' });
+        return;
+      }
+      res.json({ deleted: true, subjectId: req.params.subjectId });
+    } catch (err) {
+      sendStoreError(res, err);
+    }
+  });
+
+  app.post('/api/morphology/constituents', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const body = req.body as {
+        name?: string;
+        kind?:
+          | 'human'
+          | 'pod'
+          | 'application'
+          | 'gate'
+          | 'tool'
+          | 'knowledge'
+          | 'executable'
+          | 'primitive'
+          | 'formation';
+        axis?: 'signal' | 'form' | 'kinetics' | 'relation' | 'space';
+        rootConcord?:
+          | 'cl1-subject'
+          | 'cl3-channel'
+          | 'cl5-pod'
+          | 'cl7-tool'
+          | 'cl9-gate'
+          | 'cl11-knowledge'
+          | 'cl15-process'
+          | 'cl16-space';
+        gates?: number[];
+        intrinsicProperties?: Record<string, string>;
+        executableCode?: string;
+      };
+      const constituent = await morphologicalEngine.registerCustomConstituent({
+        name: String(body?.name || ''),
+        kind: body?.kind || 'tool',
+        axis: body?.axis,
+        rootConcord: body?.rootConcord,
+        gates: Array.isArray(body?.gates) ? body.gates : undefined,
+        intrinsicProperties:
+          body?.intrinsicProperties && typeof body.intrinsicProperties === 'object'
+            ? body.intrinsicProperties
+            : undefined,
+        executableCode: typeof body?.executableCode === 'string' ? body.executableCode : undefined,
+      });
+      res.status(201).json({ constituent });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to register constituent.',
+      });
+    }
+  });
+
+  app.post('/api/morphology/operate', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = req.body as {
+        operation?:
+          | 'agreement'
+          | 'composition'
+          | 'extraction'
+          | 'extension'
+          | 'inheritance'
+          | 'addition'
+          | 'deletion'
+          | 'transformation';
+        primaryId?: string;
+        secondaryId?: string;
+        subjectId?: string;
+        workspaceId?: string;
+        extension?: 'causative' | 'applicative' | 'reciprocal' | 'stative' | 'passive' | 'reversive';
+        targetConcord?:
+          | 'cl1-subject'
+          | 'cl3-channel'
+          | 'cl5-pod'
+          | 'cl7-tool'
+          | 'cl9-gate'
+          | 'cl11-knowledge'
+          | 'cl15-process'
+          | 'cl16-space';
+        propertyKey?: string;
+        propertyValue?: string;
+        extractSymbol?: string;
+        gateNumber?: number;
+      };
+      const workspaceId =
+        typeof body?.workspaceId === 'string' && body.workspaceId.trim()
+          ? body.workspaceId.trim()
+          : workspaceStore.getDefaultWorkspaceId();
+      workspaceStore.getWorkspaceForAgent(agent, workspaceId, 'read');
+
+      if (!body?.operation || !body?.primaryId) {
+        res.status(400).json({ error: 'Provide both operation and primaryId.' });
+        return;
+      }
+      const outcome = await morphologicalEngine.executeMorphologicalOperation({
+        operation: body.operation,
+        primaryId: String(body.primaryId),
+        secondaryId: typeof body.secondaryId === 'string' ? body.secondaryId : undefined,
+        subjectId: typeof body.subjectId === 'string' ? body.subjectId : undefined,
+        workspaceId,
+        extension: body.extension,
+        targetConcord: body.targetConcord,
+        propertyKey: typeof body.propertyKey === 'string' ? body.propertyKey : undefined,
+        propertyValue: typeof body.propertyValue === 'string' ? body.propertyValue : undefined,
+        extractSymbol: typeof body.extractSymbol === 'string' ? body.extractSymbol : undefined,
+        gateNumber: typeof body.gateNumber === 'number' ? body.gateNumber : undefined,
+      });
+      res.json(outcome);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Morphological operation failed.',
+      });
+    }
+  });
+
+  app.post('/api/morphology/constitute', requireAgentAuth('execute'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = req.body as {
+        subjectId?: string;
+        mission?: string;
+        workspaceId?: string;
+        workspaceFilesOverride?: SolverFile[];
+        maxRounds?: number;
+        dualDepth?: number;
+        verifyInSandbox?: boolean;
+      };
+      const workspaceId =
+        typeof body?.workspaceId === 'string' && body.workspaceId.trim()
+          ? body.workspaceId.trim()
+          : workspaceStore.getDefaultWorkspaceId();
+      const ws = workspaceStore.getWorkspaceForAgent(agent, workspaceId, 'read');
+
+      const formation = await morphologicalEngine.constituteSubjectMissionApp({
+        subjectId: String(body?.subjectId || ''),
+        mission: String(body?.mission || ''),
+        workspaceId,
+        workspaceFilesOverride:
+          Array.isArray(body?.workspaceFilesOverride) && body.workspaceFilesOverride.length > 0
+            ? body.workspaceFilesOverride
+            : ws.files,
+        maxRounds: typeof body?.maxRounds === 'number' ? body.maxRounds : undefined,
+        dualDepth: typeof body?.dualDepth === 'number' ? body.dualDepth : undefined,
+        verifyInSandbox: body?.verifyInSandbox !== false,
+      });
+      res.status(201).json({ formation });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Mission constitution failed.',
+      });
+    }
+  });
+
+  app.post('/api/morphology/dual-step', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const body = req.body as { formationId?: string };
+      if (!body?.formationId) {
+        res.status(400).json({ error: 'Provide formationId to step dual polyhedral recursion.' });
+        return;
+      }
+      const result = await morphologicalEngine.stepDualRecursion(String(body.formationId));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Dual recursion step failed.',
       });
     }
   });

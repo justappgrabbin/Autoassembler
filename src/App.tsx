@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import {
   CheckCircle2,
   Code2,
+  Compass,
   Cpu,
   GitBranch,
   HardDrive,
@@ -102,6 +103,7 @@ import { PlannerView } from './components/PlannerView';
 import { ResearchGrabberView } from './components/ResearchGrabberView';
 import { CodeStudioView } from './components/CodeStudioView';
 import { CapabilitiesView } from './components/CapabilitiesView';
+import { MorphologicalRegistrationView } from './components/MorphologicalRegistrationView';
 
 type ActiveSection =
   | 'locator'
@@ -111,6 +113,7 @@ type ActiveSection =
   | 'assembler'
   | 'solver'
   | 'capabilities'
+  | 'morphology'
   | 'test'
   | 'requests'
   | 'quantizer'
@@ -139,6 +142,7 @@ const SECTION_LABELS: Record<ActiveSection, string> = {
   assembler: 'Mesh Assembler',
   solver: 'Assignment Engine',
   capabilities: 'Core Capabilities',
+  morphology: 'Subject Mesh',
   test: 'Test Runner',
   requests: 'Change Requests',
   quantizer: 'App Quantizer',
@@ -280,6 +284,7 @@ function isValidSection(val: unknown): val is ActiveSection {
     val === 'assembler' ||
     val === 'solver' ||
     val === 'capabilities' ||
+    val === 'morphology' ||
     val === 'test' ||
     val === 'requests' ||
     val === 'quantizer' ||
@@ -668,6 +673,7 @@ export default function App() {
             snapshot.lastSection === 'settings' ||
             snapshot.lastSection === 'solver' ||
             snapshot.lastSection === 'capabilities' ||
+            snapshot.lastSection === 'morphology' ||
             snapshot.lastSection === 'translator'
           ) {
             setSection(snapshot.lastSection);
@@ -2265,6 +2271,7 @@ export default function ${componentName}() {
       count: learnedSolutions.length || undefined,
     },
     { id: 'capabilities', label: 'Core Capabilities', shortLabel: 'Core', icon: ShieldCheck },
+    { id: 'morphology', label: 'Subject Mesh', shortLabel: 'Mesh 5D', icon: Compass },
     { id: 'test', label: 'Test Runner', shortLabel: 'Test', icon: Play },
     {
       id: 'requests',
@@ -2712,6 +2719,17 @@ export default function ${componentName}() {
               activeWorkspaceId={activeMcpWorkspaceId}
               adminToken={studioAdminToken}
               pieces={pieces}
+              onGoToSettings={() => setSection('settings')}
+            />
+          )}
+
+          {section === 'morphology' && (
+            <MorphologicalRegistrationView
+              activeWorkspaceId={activeMcpWorkspaceId}
+              adminToken={studioAdminToken}
+              pieces={pieces}
+              onApplyConstitutedFiles={handleApplyVerifiedFilesToWorkspace}
+              onGoToAssembler={() => setSection('assembler')}
               onGoToSettings={() => setSection('settings')}
             />
           )}
