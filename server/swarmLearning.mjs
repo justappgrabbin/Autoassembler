@@ -1,3 +1,4 @@
+import {inspectWiring} from './swarmWiring.mjs';
 // Optional V64 host adapter. Load the user's intact extracted distribution, not a fork.
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -14,16 +15,17 @@ export async function createSwarmLearningSession(root, {unifiedRoot} = {}) {
   const O = new OrganismSwarm(S); KL.grow(S); S.link(.11);
   return {
     async complete(input, spec, emit=()=>{}, signal) {
+      const wiring=inspectWiring(input.files);
       const dependencies=inspect?.(input.files);
       const baseline=await runHeadlessAssignment(input,emit,signal);
-      if(baseline.verified || signal?.aborted) return {dependencies,baseline,verified:baseline.verified};
+      if(baseline.verified || signal?.aborted) return {wiring,dependencies,baseline,verified:baseline.verified};
       const path=spec.requirement.path;
       if(input.files.some(f=>f.path===path)) throw Error('V64 adapter only adds missing modules; existing files are preserved');
       const grown=enter(O,softwareHost(spec));
-      if(!grown.ok || signal?.aborted || grown.descendant?.path!==path) return {dependencies,baseline,grown,verified:false};
+      if(!grown.ok || signal?.aborted || grown.descendant?.path!==path) return {wiring,dependencies,baseline,grown,verified:false};
       const files=[...input.files,{path,content:grown.descendant.code}];
       const verification=await runHeadlessAssignment({...input,files},emit,signal);
-      return {dependencies,baseline,grown,verification,verified:verification.verified,files:verification.verified?files:input.files};
+      return {wiring,dependencies,baseline,grown,verification,verified:verification.verified,files:verification.verified?files:input.files};
     }
   };
 }
