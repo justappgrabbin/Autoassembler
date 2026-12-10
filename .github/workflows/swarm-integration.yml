@@ -1,0 +1,16 @@
+name: Swarm integration build
+on:
+  push:
+    branches: [integration/v64-tamed-learning]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --ignore-scripts
+      - run: node screenCoordinates.test.mjs && node swarmWiring.test.mjs && node swarmWorkerController.test.mjs
+      - run: npm run build
