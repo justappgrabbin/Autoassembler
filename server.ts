@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import { createSwarmWorkerController } from './server/swarmWorkerController.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, Type } from '@google/genai';
@@ -1013,6 +1014,13 @@ async function startServer() {
       defaultWorkspaceId: workspaceStore.getDefaultWorkspaceId(),
     });
   });
+
+  const swarmWorker = createSwarmWorkerController(process.env.SWARM_WORKER_CONFIG, path.join(__dirname, 'swarm-worker.mjs'));
+  app.get('/api/swarm-worker', requireAgentAuth('admin'), (_req, res) => res.json(swarmWorker.status()));
+  app.post('/api/swarm-worker/start', requireAgentAuth('admin'), (_req, res) => {
+    try { res.json(swarmWorker.start()); } catch (err) { sendStoreError(res, err); }
+  });
+  app.post('/api/swarm-worker/stop', requireAgentAuth('admin'), (_req, res) => res.json(swarmWorker.stop()));
 
   // Protected MCP Admin Endpoints
   app.get('/api/mcp/status', requireAgentAuth('admin'), (req, res) => {
@@ -2446,6 +2454,7 @@ async function startServer() {
 
   const gracefulShutdown = (signal: string) => {
     console.log(`Received ${signal}. Closing AutoMind Studio server cleanly...`);
+    swarmWorker.stop();
     mcpHost.setEnabled(false);
     httpServer.close(() => {
       process.exit(0);
