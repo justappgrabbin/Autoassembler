@@ -18,6 +18,11 @@ RUN npm install --no-audit --no-fund
 
 # Copy application source and build the frontend production bundle (dist/)
 COPY . .
+ARG VITE_DISABLE_GOOGLE_DRIVE=false
+ARG VITE_FIREBASE_API_KEY
+ARG VITE_FIREBASE_PROJECT_ID
+ARG VITE_FIREBASE_AUTH_DOMAIN
+ARG VITE_FIREBASE_APP_ID
 RUN npm run build
 
 # Create non-root runtime user and persistent data volume directory
