@@ -30,6 +30,11 @@ text in `from` and `to` to insert content. Edits run in order, including
 multiple edits to one file. If any step fails, the batch is discarded. An
 applied batch can be reverted with the existing workspace undo controls.
 
-The standalone APK supports local workspace tools. Google Drive sign-in,
-model-assisted requests, and Express endpoints such as sandbox test execution
-and remote integrations require a separate web/server deployment.
+The Android build includes the existing Google Drive integration and Firebase
+configuration. The integration uses the web app’s Google sign-in flow. Google
+may block sign-in inside a WebView. If the Android file picker offers Drive,
+you can select Drive files through the existing upload control. The hosted web
+app also supports direct Drive browsing and imports.
+
+Model-assisted requests and Express endpoints such as sandbox test execution
+require a web/server deployment.
