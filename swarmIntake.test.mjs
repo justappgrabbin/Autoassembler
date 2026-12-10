@@ -1,0 +1,15 @@
+import {mkdtemp,writeFile,readFile,mkdir} from 'node:fs/promises';
+import {tmpdir} from 'node:os';import {join} from 'node:path';import assert from 'node:assert/strict';
+import {discoverProject,exportVerifiedJob} from './server/swarmIntake.mjs';
+import {runHeadlessAssignment} from './server/headlessSolver.ts';
+const root=await mkdtemp(join(tmpdir(),'intake-'));
+await writeFile(join(root,'app.mjs'),'import {x} from "./value"; export const result=x;');
+await writeFile(join(root,'value.mjs'),'export const x=42;');
+await writeFile(join(root,'app.test.mjs'),"import test from 'node:test';import assert from 'node:assert/strict';import {result} from './app.mjs';test('result',()=>assert.equal(result,42));");
+await writeFile(join(root,'.env'),'SECRET=private');
+const job=await discoverProject(root);assert.equal(job.input.files.length,3);assert.equal((await discoverProject(root)).id,job.id);
+const result=await runHeadlessAssignment(job.input,()=>{});assert(result.verified);
+const out=await exportVerifiedJob({...job,status:'verified',result:{baseline:result}},join(root,'results'));
+assert(JSON.parse(await readFile(out,'utf8')).files.find(f=>f.path==='app.mjs').content.includes('./value.mjs'));
+assert((await readFile(join(root,'app.mjs'),'utf8')).includes('"./value"'));
+console.log('Automatic intake, repair, verification and non-destructive export passed');
