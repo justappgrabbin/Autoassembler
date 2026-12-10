@@ -14,7 +14,7 @@ if [[ -f package-lock.json ]]; then
 else
   npm install --no-package-lock
 fi
-VITE_STANDALONE_ANDROID=true VITE_DISABLE_GOOGLE_DRIVE=true npm run build
+VITE_STANDALONE_ANDROID=true npm run build
 
 # Keep the generated native project and its dependencies outside the web checkout.
 cd "$stage"
