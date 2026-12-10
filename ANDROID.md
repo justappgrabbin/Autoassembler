@@ -28,7 +28,13 @@ occur exactly once. Set `all` to replace every literal match or use an empty
 `to` to delete the matching text from a nonempty file. Include surrounding
 text in `from` and `to` to insert content. Edits run in order, including
 multiple edits to one file. If any step fails, the batch is discarded. An
-applied batch can be reverted with the existing workspace undo controls.
+applied batch can be reverted with **Undo** in Change Requests.
+
+Use `preview edit files` with the same JSON array to see a line preview without
+applying anything. To insert text at a file boundary, use `operation: "append"`
+or `operation: "prepend"` alongside `file` and `to`. Include any needed newline
+in `to`. A Change Requests batch that removes files asks for confirmation and
+lists the files first.
 
 The Android build includes the existing Google Drive integration and Firebase
 configuration. The integration uses the web app’s Google sign-in flow. Google
