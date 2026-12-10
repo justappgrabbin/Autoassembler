@@ -1,0 +1,5 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {createAndroidMcpClient} from './server/androidMcpClient.mjs';
+let last;const http=createServer(async(req,res)=>{let body='';for await(const b of req)body+=b;last=JSON.parse(body);assert.equal(req.headers.authorization,'Bearer test');res.setHeader('Content-Type','application/json');res.end(JSON.stringify({jsonrpc:'2.0',id:last.id,result:{content:[{type:'text',text:'ok'}]}}));});await new Promise(r=>http.listen(0,'127.0.0.1',r));
+try{const controller=new AbortController();const c=createAndroidMcpClient({token:'test',endpoint:'http://127.0.0.1:'+http.address().port+'/mcp',signal:controller.signal});await c.tapScreenshot({x:10,y:20},{width:100,height:200},{width:200,height:400});assert.deepEqual(last.params.arguments,{x:20,y:40,device:'local-android'});await assert.rejects(()=>c.call('mobile_delete_file'));controller.abort();await assert.rejects(()=>c.call('mobile_take_screenshot'));assert.throws(()=>createAndroidMcpClient({token:'test',endpoint:'http://example.com/mcp'}));console.log('Android MCP client contract checks passed');}finally{http.close();}
