@@ -24,9 +24,32 @@ cp -R "$repo_root/dist" "$stage/dist"
 npx --no-install cap init "Auto Assembler" com.autoassembler.studio --web-dir dist
 npx --no-install cap add android
 cd android
+java_dir=app/src/main/java/com/autoassembler/studio
+install -m 0644 "$repo_root/scripts/android/GoogleDriveAuthPlugin.java" "$java_dir/"
+install -m 0644 "$repo_root/scripts/android/MainActivity.java" "$java_dir/"
+cat >> app/build.gradle <<'GRADLE'
+dependencies {
+    implementation 'com.google.android.gms:play-services-auth:21.3.0'
+}
+GRADLE
 ./gradlew --no-daemon assembleDebug
 
-install -m 0644 app/build/outputs/apk/debug/app-debug.apk "$output_dir/auto-assembler-debug.apk"
+sdk_dir="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+apksigner="$sdk_dir/build-tools/35.0.0/apksigner"
+apk="$output_dir/auto-assembler-debug.apk"
+unsigned_source=app/build/outputs/apk/debug/app-debug.apk
+if [[ -n "${AUTOASSEMBLER_ANDROID_KEYSTORE_BASE64:-}" ]]; then
+  : "${AUTOASSEMBLER_ANDROID_KEY_ALIAS:?Missing Android signing key alias}"
+  : "${AUTOASSEMBLER_ANDROID_STORE_PASSWORD:?Missing Android keystore password}"
+  : "${AUTOASSEMBLER_ANDROID_KEY_PASSWORD:?Missing Android signing key password}"
+  (umask 077; printf '%s' "$AUTOASSEMBLER_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$stage/identity.jks")
+  "$apksigner" sign --ks "$stage/identity.jks" --ks-key-alias "$AUTOASSEMBLER_ANDROID_KEY_ALIAS" \
+    --ks-pass env:AUTOASSEMBLER_ANDROID_STORE_PASSWORD --key-pass env:AUTOASSEMBLER_ANDROID_KEY_PASSWORD \
+    --out "$apk" "$unsigned_source"
+else
+  install -m 0644 "$unsigned_source" "$apk"
+fi
+"$apksigner" verify --print-certs "$apk" > "$output_dir/android-signing-certificate.txt"
 (
   cd "$output_dir"
   sha256sum auto-assembler-debug.apk > auto-assembler-debug.apk.sha256
