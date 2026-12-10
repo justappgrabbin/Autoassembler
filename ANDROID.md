@@ -38,11 +38,21 @@ or `operation: "prepend"` alongside `file` and `to`. Include any needed newline
 in `to`. A Change Requests batch that removes files asks for confirmation and
 lists the files first.
 
-The Android build includes the existing Google Drive integration and Firebase
-configuration. The integration uses the web app’s Google sign-in flow. Google
-may block sign-in inside a WebView. If the Android file picker offers Drive,
-you can select Drive files through the existing upload control. The hosted web
-app also supports direct Drive browsing and imports.
+Android uses Google Play services to authorize the existing Drive browser and
+importer. Register an Android OAuth client in the Google Cloud project that
+owns the Drive integration. Use package name `com.autoassembler.studio` and the
+SHA-1 from `android-signing-certificate.txt` in the APK artifact. The Android
+device needs Google Play services and an account allowed by the project's OAuth
+consent settings.
+
+Use the same signing key for future builds to keep that registration valid.
+The build script accepts a base64 keystore as
+`AUTOASSEMBLER_ANDROID_KEYSTORE_BASE64` with
+`AUTOASSEMBLER_ANDROID_KEY_ALIAS`, `AUTOASSEMBLER_ANDROID_STORE_PASSWORD`, and
+`AUTOASSEMBLER_ANDROID_KEY_PASSWORD` supplied through the environment. Supply
+these through secure local environment variables or the matching GitHub Actions
+secrets for trusted builds. Keep an existing installation’s signing key if you
+need Android to install the new APK as an update.
 
 Model-assisted requests and Express endpoints such as sandbox test execution
 require a web/server deployment.
