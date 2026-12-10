@@ -22,15 +22,15 @@ function toComponentName(title: string): string {
 }
 
 function buildDeterministicPageCode(title: string, description: string): string {
-  const compName = toComponentName(title);
-  const safeTitle = title.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const safeDesc = description.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const compName = `Page${toComponentName(title)}`;
+  const safeTitle = JSON.stringify(title);
+  const safeDesc = JSON.stringify(description);
 
   return `import React, { useState } from 'react';
 
 export default function ${compName}() {
   const [items, setItems] = useState<string[]>([
-    'Primary ${safeTitle.replace(/'/g, '')} item',
+    ${JSON.stringify(`Primary ${title} item`)},
     'Secondary configuration entry',
   ]);
   const [draft, setDraft] = useState('');
@@ -47,8 +47,8 @@ export default function ${compName}() {
     <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
       <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-6 space-y-5">
         <div className="space-y-1">
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">${safeTitle}</h1>
-          <p className="text-sm text-slate-600">${safeDesc}</p>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900">{${safeTitle}}</h1>
+          <p className="text-sm text-slate-600">{${safeDesc}}</p>
         </div>
 
         <form onSubmit={addItem} className="flex gap-2">
@@ -88,6 +88,72 @@ export default function ${compName}() {
 `;
 }
 
+function interpretFileEdits(input: string, pieces: MeshPiece[]): HeadlessChatResult {
+  const reject = (reason: string): HeadlessChatResult => ({
+    reply: `No files changed. ${reason}`,
+    actions: [],
+  });
+
+  let commands: unknown;
+  try {
+    commands = JSON.parse(input);
+  } catch {
+    return reject('Use a JSON array after edit files, with file, from, and to fields.');
+  }
+  if (!Array.isArray(commands) || commands.length === 0 || commands.length > 100) {
+    return reject('Provide between 1 and 100 edits.');
+  }
+
+  const drafts = new Map<string, { piece: MeshPiece; content: string }>();
+  for (const [index, command] of commands.entries()) {
+    const step = `Edit ${index + 1}`;
+    if (!command || typeof command !== 'object') return reject(`${step} must be an object.`);
+    const { file, from, to, all = false } = command;
+    if (
+      typeof file !== 'string' || !file.trim() ||
+      typeof from !== 'string' || !from ||
+      typeof to !== 'string' || typeof all !== 'boolean'
+    ) {
+      return reject(`${step} needs a file, nonempty from text, and to text. The optional all flag is boolean.`);
+    }
+
+    const matches = pieces.filter((piece) =>
+      [piece.id, piece.normalizedPath, piece.name].includes(file.trim())
+    );
+    if (matches.length !== 1) {
+      return reject(`${step} must identify one file. Use its full workspace path or ID.`);
+    }
+    const [piece] = matches;
+    if (!piece.contentLoaded || piece.contentError) {
+      return reject(`${step} requires loaded content for "${file}".`);
+    }
+
+    const content = drafts.get(piece.id)?.content ?? piece.content;
+    const sections = content.split(from);
+    if (sections.length === 1) return reject(`${step} could not find the exact text in "${file}".`);
+    if (!all && sections.length !== 2) {
+      return reject(`${step} matched multiple locations in "${file}". Use more context or set all to true.`);
+    }
+    drafts.set(piece.id, { piece, content: sections.join(to) });
+  }
+
+  const actions: AiWorkspaceAction[] = [];
+  for (const { piece, content } of drafts.values()) {
+    if (content === piece.content) continue;
+    if (!content.trim()) return reject(`The edits would leave "${piece.name}" empty.`);
+    actions.push({
+      type: 'update_piece',
+      pieceId: piece.id,
+      code: content,
+      summary: `Edited "${piece.normalizedPath || piece.name}" locally`,
+    });
+  }
+  return {
+    reply: actions.length ? 'Applied exact text edits locally.' : 'The file contents already match the requested result.',
+    actions,
+  };
+}
+
 /**
  * Deterministic, zero-LLM command & plain-language interpreter for Headless Mode.
  * Translates everyday workspace instructions directly into real AiWorkspaceAction operations.
@@ -99,6 +165,9 @@ export function interpretHeadlessChatRequest(
   layout: SuggestedLayoutConfig
 ): HeadlessChatResult {
   const msg = rawMessage.trim();
+  const fileEdits = /^edit files\b/i.exec(msg);
+  if (fileEdits) return interpretFileEdits(msg.slice(fileEdits[0].length), pieces);
+
   const lower = msg.toLowerCase();
   const actions: AiWorkspaceAction[] = [];
   const notes: string[] = [];
@@ -115,6 +184,7 @@ export function interpretHeadlessChatRequest(
         '• "rename Home to Overview" or "hide Debug"\n' +
         '• "link Home to Settings"\n' +
         '• "remove OldFile.tsx"\n' +
+        '• edit files [{"file":"src/Home.tsx","from":"Welcome","to":"Hello"}]\n' +
         '• "run tests" or "compile check"',
       actions: [],
     };
@@ -198,7 +268,7 @@ export function interpretHeadlessChatRequest(
     const description =
       pageMatch[2]?.trim() ||
       `Interactive ${title} screen created in Headless mode.`;
-    const compName = toComponentName(title);
+    const compName = `Page${toComponentName(title)}`;
     actions.push({
       type: 'create_page',
       title,
