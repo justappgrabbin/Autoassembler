@@ -131,6 +131,7 @@ export const ChangeRequestsView: React.FC<ChangeRequestsViewProps> = ({
   // Optional lazy live preview panel
   const [showPreview, setShowPreview] = useState(false);
   const [previewRevision, setPreviewRevision] = useState(0);
+  const [draftPreview, setDraftPreview] = useState<{ source: MeshPiece[]; files: AiWorkspaceAction[] } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -182,13 +183,26 @@ export const ChangeRequestsView: React.FC<ChangeRequestsViewProps> = ({
   }, [threads]);
 
   // Lazy preview HTML (only generated when user opens the Live Preview panel)
+  const activeDraft = draftPreview?.source === pieces ? draftPreview : null;
   const livePreviewHtml = useMemo(() => {
     if (!showPreview) return '';
     if (suggestedLayout.navItems.some((n) => n.pieceId)) {
-      return buildSuggestedAppHtml(appName, suggestedLayout, pieces);
+      if (!activeDraft) return buildSuggestedAppHtml(appName, suggestedLayout, pieces);
+      const changes = new Map(activeDraft.files.map(({ pieceId, code }) => [pieceId, code]));
+      const draftPieces = pieces.map((piece) => {
+        const code = changes.get(piece.id);
+        return code === undefined ? piece : { ...piece, content: code };
+      });
+      const landingPage = suggestedLayout.navItems.find((item) => item.pieceId && changes.has(item.pieceId));
+      const draftLayout = landingPage
+        ? { ...suggestedLayout, navItems: suggestedLayout.navItems.map((item) => ({
+            ...item, isHome: item.id === landingPage.id,
+          })) }
+        : suggestedLayout;
+      return buildSuggestedAppHtml(appName, draftLayout, draftPieces);
     }
     return assembled.standaloneHtml;
-  }, [showPreview, appName, suggestedLayout, pieces, assembled.standaloneHtml]);
+  }, [showPreview, appName, suggestedLayout, pieces, assembled.standaloneHtml, activeDraft]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -281,6 +295,7 @@ export const ChangeRequestsView: React.FC<ChangeRequestsViewProps> = ({
 
     if (!applyWithAi) return;
 
+    setDraftPreview(null);
     setIsSending(true);
     try {
       // HEADLESS MODE (Zero LLM): Interpret commands deterministically & optionally run local sandbox compile/test
@@ -294,6 +309,12 @@ export const ChangeRequestsView: React.FC<ChangeRequestsViewProps> = ({
         const appliedChanges =
           localResult.actions.length > 0 ? onApplyAiActions(localResult.actions) : [];
         let replyBody = localResult.reply;
+        if (localResult.previewFiles?.length && suggestedLayout.navItems.some((item) => item.pieceId)) {
+          setDraftPreview({ source: pieces, files: localResult.previewFiles });
+          setShowPreview(true);
+          setPreviewRevision((revision) => revision + 1);
+          replyBody += '\n\nThe Live Preview panel is showing the proposed workspace.';
+        }
 
         if (localResult.runSandboxMode && pieces.length > 0) {
           const execRes = await fetch('/api/solver/execute', {
@@ -663,7 +684,7 @@ export const ChangeRequestsView: React.FC<ChangeRequestsViewProps> = ({
             title={`${appName} Live Preview`}
             srcDoc={livePreviewHtml}
             defaultHeight="standard"
-            metaText={`Live App Preview · ${appName} (${suggestedLayout.navItems.length} nav items)`}
+            metaText={`${activeDraft ? 'Proposed edits' : 'Live App Preview'} · ${appName} (${suggestedLayout.navItems.length} nav items)`}
           />
         </div>
       )}
