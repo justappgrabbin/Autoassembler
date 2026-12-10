@@ -35,6 +35,29 @@ jobs:
         env:
           APK_OUTPUT_DIR: ${{ runner.temp }}/auto-assembler
         run: bash scripts/build-android-apk.sh
+      - name: Apply registered Android signing key
+        if: github.event_name != 'pull_request'
+        env:
+          APK_OUTPUT_DIR: ${{ runner.temp }}/auto-assembler
+          AUTOASSEMBLER_ANDROID_KEYSTORE_BASE64: ${{ secrets.AUTOASSEMBLER_ANDROID_KEYSTORE_BASE64 }}
+          AUTOASSEMBLER_ANDROID_KEY_ALIAS: ${{ secrets.AUTOASSEMBLER_ANDROID_KEY_ALIAS }}
+          AUTOASSEMBLER_ANDROID_STORE_PASSWORD: ${{ secrets.AUTOASSEMBLER_ANDROID_STORE_PASSWORD }}
+          AUTOASSEMBLER_ANDROID_KEY_PASSWORD: ${{ secrets.AUTOASSEMBLER_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$AUTOASSEMBLER_ANDROID_KEYSTORE_BASE64" ]]; then exit 0; fi
+          signing_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          printf '%s' "$AUTOASSEMBLER_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$signing_dir/key.jks"
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$apksigner" sign --ks "$signing_dir/key.jks" --ks-key-alias "$AUTOASSEMBLER_ANDROID_KEY_ALIAS" \
+            --ks-pass env:AUTOASSEMBLER_ANDROID_STORE_PASSWORD --key-pass env:AUTOASSEMBLER_ANDROID_KEY_PASSWORD \
+            --out "$signing_dir/registered.apk" "$APK_OUTPUT_DIR/auto-assembler-debug.apk"
+          cd "$APK_OUTPUT_DIR"
+          install -m 0644 "$signing_dir/registered.apk" auto-assembler-debug.apk
+          "$apksigner" verify --print-certs auto-assembler-debug.apk > android-signing-certificate.txt
+          sha256sum auto-assembler-debug.apk > auto-assembler-debug.apk.sha256
+      - name: Report Android OAuth certificate
+        run: cat "${{ runner.temp }}/auto-assembler/android-signing-certificate.txt" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: auto-assembler-debug
