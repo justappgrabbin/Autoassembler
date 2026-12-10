@@ -1348,14 +1348,6 @@ export default function ${componentName}() {
   const handleApplyAiActions = (actions: AiWorkspaceAction[]): string[] => {
     if (!Array.isArray(actions) || actions.length === 0) return [];
 
-    // Save Undo snapshot before mutating
-    setLastAiUndoSnapshot({
-      appName,
-      pieces,
-      customSuggestedLayout,
-      customEdges,
-    });
-
     let nextAppName = appName;
     let nextPieces = pieces.map((p) => ({ ...p }));
     let nextEdges = customEdges.map((e) => ({ ...e }));
@@ -1367,6 +1359,7 @@ export default function ${componentName}() {
     };
 
     const appliedSummaries: string[] = [];
+    const removedFiles: string[] = [];
 
     const norm = (val?: string) => (val ?? '').trim().toLowerCase();
 
@@ -1496,6 +1489,7 @@ export default function ${componentName}() {
         case 'remove_piece': {
           const targetPiece = findPieceByQuery(action.pieceId, action.pieceName || action.target);
           if (targetPiece) {
+            removedFiles.push(targetPiece.normalizedPath || targetPiece.name);
             nextPieces = nextPieces.filter((p) => p.id !== targetPiece.id);
             nextEdges = nextEdges.filter(
               (e) => e.fromId !== targetPiece.id && e.toId !== targetPiece.id
@@ -1658,7 +1652,14 @@ export default function ${componentName}() {
       }
     }
 
+    if (removedFiles.length && !window.confirm(
+      ['Remove these files from the workspace and apply the requested changes?', ...removedFiles].join('\n')
+    )) {
+      throw new Error('Change canceled. No workspace changes were applied.');
+    }
+
     if (appliedSummaries.length > 0) {
+      setLastAiUndoSnapshot({ appName, pieces, customSuggestedLayout, customEdges });
       setAppName(nextAppName);
       setPieces(layoutPiecesOnCanvas(nextPieces));
       setCustomEdges(nextEdges);
