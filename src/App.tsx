@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   CheckCircle2,
   Code2,
@@ -25,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   getAccessToken,
+  type DriveUser,
   googleSignIn,
   initAuth,
   logout,
@@ -307,7 +307,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Auth state (token strictly cached in memory inside googleAuth.ts + React state)
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<DriveUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
