@@ -12,5 +12,5 @@ jobs:
         with:
           node-version: '24'
       - run: npm install --ignore-scripts
-      - run: node screenCoordinates.test.mjs && node swarmWiring.test.mjs && node swarmWorkerController.test.mjs
+      - run: node screenCoordinates.test.mjs && node swarmWiring.test.mjs && node swarmWorkerController.test.mjs && node androidMcpClient.test.mjs
       - run: npm run build
