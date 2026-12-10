@@ -14,6 +14,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Network,
   Play,
   Redo2,
   Settings,
@@ -104,6 +105,7 @@ import { ResearchGrabberView } from './components/ResearchGrabberView';
 import { CodeStudioView } from './components/CodeStudioView';
 import { CapabilitiesView } from './components/CapabilitiesView';
 import { MorphologicalRegistrationView } from './components/MorphologicalRegistrationView';
+import { GenerativeSystemsView } from './components/GenerativeSystemsView';
 
 type ActiveSection =
   | 'locator'
@@ -114,6 +116,7 @@ type ActiveSection =
   | 'solver'
   | 'capabilities'
   | 'morphology'
+  | 'generative'
   | 'test'
   | 'requests'
   | 'quantizer'
@@ -143,6 +146,7 @@ const SECTION_LABELS: Record<ActiveSection, string> = {
   solver: 'Assignment Engine',
   capabilities: 'Core Capabilities',
   morphology: 'Subject Mesh',
+  generative: 'Generative Systems',
   test: 'Test Runner',
   requests: 'Change Requests',
   quantizer: 'App Quantizer',
@@ -285,6 +289,7 @@ function isValidSection(val: unknown): val is ActiveSection {
     val === 'solver' ||
     val === 'capabilities' ||
     val === 'morphology' ||
+    val === 'generative' ||
     val === 'test' ||
     val === 'requests' ||
     val === 'quantizer' ||
@@ -674,6 +679,7 @@ export default function App() {
             snapshot.lastSection === 'solver' ||
             snapshot.lastSection === 'capabilities' ||
             snapshot.lastSection === 'morphology' ||
+            snapshot.lastSection === 'generative' ||
             snapshot.lastSection === 'translator'
           ) {
             setSection(snapshot.lastSection);
@@ -2272,6 +2278,7 @@ export default function ${componentName}() {
     },
     { id: 'capabilities', label: 'Core Capabilities', shortLabel: 'Core', icon: ShieldCheck },
     { id: 'morphology', label: 'Subject Mesh', shortLabel: 'Mesh 5D', icon: Compass },
+    { id: 'generative', label: 'Generative Systems', shortLabel: 'Systems', icon: Network },
     { id: 'test', label: 'Test Runner', shortLabel: 'Test', icon: Play },
     {
       id: 'requests',
@@ -2730,6 +2737,15 @@ export default function ${componentName}() {
               pieces={pieces}
               onApplyConstitutedFiles={handleApplyVerifiedFilesToWorkspace}
               onGoToAssembler={() => setSection('assembler')}
+              onGoToSettings={() => setSection('settings')}
+            />
+          )}
+
+          {section === 'generative' && (
+            <GenerativeSystemsView
+              adminToken={studioAdminToken}
+              onApplyGeneratedFiles={handleApplyVerifiedFilesToWorkspace}
+              onGoToMorphology={() => setSection('morphology')}
               onGoToSettings={() => setSection('settings')}
             />
           )}

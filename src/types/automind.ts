@@ -547,6 +547,7 @@ export interface PersistedWorkspaceSnapshot {
     | 'solver'
     | 'capabilities'
     | 'morphology'
+    | 'generative'
     | 'test'
     | 'requests'
     | 'quantizer'
@@ -1260,6 +1261,333 @@ export interface ConstitutedFormationReport {
     humanAgencyActive: boolean;
   };
 }
+
+// 8. Generative Address System, State-Space/Phase-Space Persistence, Federated Mesh & Mobile Swarms
+
+export type CanonicalDimensionName = 'Movement' | 'Evolution' | 'Being' | 'Design' | 'Space';
+export type CanonicalArcAxisName = 'Vertical' | 'Horizontal' | 'Diagonal';
+
+export interface CanonicalGenerativeAddress {
+  planetary: number; // 1..13
+  dimension: CanonicalDimensionName;
+  gate: number; // 1..64
+  line: number; // 1..6
+  color: number; // 1..6
+  tone: number; // 1..6
+  base: number; // 1..5
+  degree: { band: number; subdivision: number; structure: '5-of-29' } | number;
+  minute: number; // 0..59
+  second: number; // 0..59
+  arcAxis: { arcUnit: number; axis: CanonicalArcAxisName };
+  zodiac: number; // 1..12
+  house: number; // 1..12
+}
+
+export type SystemLifecycleStatus =
+  | 'active'
+  | 'partially-instantiated'
+  | 'suspended-offloaded'
+  | 'dissolved';
+
+export type GenerativeOperationKind =
+  | 'exact-restoration'
+  | 'versioned-reconstruction'
+  | 'partial-instantiation'
+  | 'recomposition'
+  | 'generative-formation';
+
+export type EstablishedFactoryAuthority =
+  | 'tool-factory'
+  | 'neural-net-maker'
+  | 'model-maker'
+  | 'foundry';
+
+export interface SystemPermissionPolicy {
+  ownerAgentId: string;
+  ownerSubjectId: string;
+  visibility: 'private' | 'federated';
+  authorizedAgentIds: string[];
+  authorizedSubjectIds: string[];
+  allowSwarmVisit: boolean;
+  allowContribution: boolean;
+  allowWakeOnDemand: boolean;
+  allowPrivateStateExport: boolean;
+}
+
+export interface UnfinishedOperationRecord {
+  id: string;
+  title: string;
+  stepIndex: number;
+  totalSteps: number;
+  continuationCursor: string;
+  pendingPayload: Record<string, unknown>;
+  createdAt: string;
+  status: 'pending' | 'paused' | 'resumed' | 'completed';
+}
+
+export interface SystemHistoryEntry {
+  id: string;
+  timestamp: string;
+  operation:
+    | 'register'
+    | 'activate'
+    | 'partial-instantiate'
+    | 'mutate'
+    | 'phase-step'
+    | 'checkpoint'
+    | 'suspend-offload'
+    | 'reconstruct'
+    | 'dissolve'
+    | 'mesh-invoke'
+    | 'swarm-visit'
+    | 'swarm-contribute'
+    | 'recompose';
+  actorAgentId: string;
+  summary: string;
+  checkpointId?: string;
+  swarmId?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface SystemCheckpointSummary {
+  versionId: string;
+  createdAt: string;
+  label: string;
+  manifestAddress: string; // morphmir://manifest/<sha256>
+  stateSha256: string;
+  chunkCount: number;
+  byteLength: number;
+  phaseTick: number;
+  unfinishedCount: number;
+  constituentCount: number;
+  filePath: string;
+}
+
+export interface DimensionalMappingReconciliation {
+  authoritativeInterrogative: Record<'Who' | 'When' | 'What' | 'Where' | 'Why', CanonicalDimensionName>;
+  donorPhaseSpaceInterrogative: Record<'Who' | 'When' | 'What' | 'Where' | 'Why', CanonicalDimensionName>;
+  donorConstantsInterrogative: Record<'Who' | 'When' | 'What' | 'Where' | 'Why', CanonicalDimensionName>;
+  discrepancyNote: string;
+}
+
+export interface PhaseSpaceSnapshot {
+  seed: number;
+  tick: number;
+  currentVector: number[];
+  lastStageOrder: CanonicalDimensionName[];
+  lastAddress: string;
+  reconciledProjection: Record<string, { stage: CanonicalDimensionName; eventsCount: number }>;
+  donorProjection: Record<string, { stage: CanonicalDimensionName; eventsCount: number }>;
+  structuralDynamics: {
+    vectors: { M: number[]; E: number[]; B: number[]; I: number[] };
+    tensor: number[][];
+    openEdges: string[];
+    emergentP: number[] | null;
+    readoutStatus: string;
+  };
+}
+
+export interface ActiveSystemRuntimePayload {
+  loadedConstituentIds: string[];
+  applicationState: Record<string, unknown>;
+  privateState: Record<string, unknown>;
+  runtimeDependencies: Record<string, string>;
+  unfinishedOperations: UnfinishedOperationRecord[];
+  workspaceFiles: SolverFile[];
+  kleinToolSnapshot: Record<string, unknown>;
+  loadedAt: string;
+  estimatedMemoryBytes: number;
+}
+
+export interface FederatedSystemRecord {
+  id: string;
+  name: string;
+  purpose: string;
+  occasion: string;
+  operationKind: GenerativeOperationKind;
+  createdAt: string;
+  updatedAt: string;
+  lifecycle: SystemLifecycleStatus;
+  canonicalAddress: CanonicalGenerativeAddress;
+  canonicalCode: string; // Full 13-field code (owner/authorized only)
+  contactCode: string; // Privacy boundary: P.DIM.G.L.C.T.B (safe for discovery)
+  subjectId: string;
+  subjectName: string;
+  subjectAddress: string;
+  constituentIds: string[];
+  constituentVersions: Record<string, string>;
+  sstLinks: SemanticSpacetimeLink[];
+  fractalStateSpace: {
+    depth: number;
+    statesPerLayer: number;
+    totalStates: string;
+  };
+  phaseSpace: PhaseSpaceSnapshot;
+  permissions: SystemPermissionPolicy;
+  checkpoints: SystemCheckpointSummary[];
+  latestCheckpointId: string | null;
+  history: SystemHistoryEntry[];
+  inMemoryLoaded: boolean;
+  activeRuntime?: ActiveSystemRuntimePayload;
+  sandboxVerification?: {
+    ok: boolean;
+    runner: string;
+    testsPassed?: number;
+    testsTotal?: number;
+    durationMs: number;
+    summary: string;
+  };
+}
+
+export interface FederatedMeshLink {
+  id: string;
+  fromSystemId: string;
+  toSystemId: string;
+  relation: SemanticSpacetimeRelation;
+  label: string;
+  authorizedByAgentId: string;
+  createdAt: string;
+  invocationCount: number;
+}
+
+export interface SwarmVisitRecord {
+  id: string;
+  timestamp: string;
+  fromSystemId: string | null;
+  targetSystemId: string;
+  targetSystemName: string;
+  actorAgentId: string;
+  intent: string;
+  wokeDormantSystem: boolean;
+  factoryOpsExecuted: string[];
+  kleinEvaluationId: string;
+  acquiredPropertyKeys: string[];
+  contributedArtifactKey: string | null;
+  authorized: boolean;
+  summary: string;
+}
+
+export interface SwarmConstituentState {
+  constituentId: string;
+  name: string;
+  kind: ConstituentKind;
+  canonicalCode: string;
+  contactCode: string;
+  bantuConcord: BantuConcordClass;
+  bantuExtensions: BantuVerbalExtension[];
+  lineageFormationIds: string[];
+  acquiredProperties: AcquiredPropertyRecord[];
+  active: boolean;
+}
+
+export interface MobileSwarmFormation {
+  id: string;
+  name: string;
+  purpose: string;
+  occasion: string;
+  subjectId: string;
+  subjectName: string;
+  ownerAgentId: string;
+  createdAt: string;
+  updatedAt: string;
+  lifecycle: 'active' | 'suspended-offloaded' | 'dissolved';
+  canonicalAddress: CanonicalGenerativeAddress;
+  canonicalCode: string;
+  contactCode: string;
+  establishedFactories: EstablishedFactoryAuthority[];
+  parentSwarmId: string | null;
+  currentSystemId: string | null;
+  constituents: SwarmConstituentState[];
+  visitHistory: SwarmVisitRecord[];
+  latestCheckpoint: SystemCheckpointSummary | null;
+  inMemoryLoaded: boolean;
+  kleinReceiptsCount: number;
+}
+
+export interface GenerativeSystemsSnapshot {
+  sourceAuthority: {
+    repository: string;
+    commit: string;
+    vendoredFileCount: number;
+    establishedFactories: EstablishedFactoryAuthority[];
+    dimensionalReconciliation: DimensionalMappingReconciliation;
+  };
+  systems: FederatedSystemRecord[];
+  meshLinks: FederatedMeshLink[];
+  swarms: MobileSwarmFormation[];
+  stats: {
+    totalSystems: number;
+    activeSystems: number;
+    partiallyInstantiatedSystems: number;
+    dormantOffloadedSystems: number;
+    dissolvedSystems: number;
+    activeInMemoryBytes: number;
+    totalCheckpoints: number;
+    totalSwarms: number;
+    totalMeshLinks: number;
+  };
+}
+
+export type ColorDomainKind = 'motivation' | 'determination' | 'environment' | 'view';
+
+export interface SubstructureInspectionReport {
+  gate: number;
+  line: number;
+  color: number;
+  tone: number;
+  base: number;
+  domain: ColorDomainKind;
+  colorEntry: {
+    index: number;
+    domain: ColorDomainKind;
+    keynote: string;
+    binaryModes: [string, string];
+    centerBinary: 'Splenic' | 'Ajna' | 'Solar Plexus';
+    orientation: 'Left / Active' | 'Right / Passive';
+    harmonicPartner: number;
+    harmonicPartnerKeynote: string;
+  };
+  toneEntry: {
+    index: number;
+    theme: string;
+    departmentSense: string;
+    centerBinary: 'Splenic' | 'Ajna' | 'Solar Plexus';
+    orientation: 'Left / Active' | 'Right / Passive';
+    directLinkToLine: false;
+    note: string;
+  };
+  baseEntry: {
+    index: number;
+    dimension: CanonicalDimensionName;
+    aspect: string;
+    polarity: string;
+    mode: string;
+    interrogative: 'Where?' | 'What?' | 'When?' | 'Why?' | 'Who?';
+    sense: string;
+    keynote: string;
+    statement: string;
+    theme: string;
+  };
+  relations: {
+    lineToColor: 'resonance' | 'harmony' | 'dissonance';
+    colorToTone: 'resonance' | 'harmony' | 'dissonance';
+    toneToLine: 'none (Color mediates between Tone and Line)';
+  };
+  geometry: {
+    totalSubdivisions: 69120;
+    gateArc: string;
+    lineArc: string;
+    colorArc: string;
+    toneArc: string;
+    baseArc: string;
+  };
+  provenance: {
+    primaryText: string;
+    mathFormula: string;
+  };
+}
+
+
 
 
 

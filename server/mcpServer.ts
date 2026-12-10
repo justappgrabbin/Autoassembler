@@ -27,6 +27,8 @@ import { primitiveComposer } from './primitiveComposer.ts';
 import { requirementsInterpreter } from './requirementsInterpreter.ts';
 import { selfBuilder } from './selfBuilder.ts';
 import { morphologicalEngine } from './morphologicalEngine.ts';
+import { generativeSystemsEngine } from './generativeSystemsEngine.ts';
+import { inspectSubstructure } from './generativeAuthorities/index.ts';
 import {
   type AuthenticatedAgent,
   ForbiddenError,
@@ -195,6 +197,51 @@ const MCP_TOOL_DIRECTORY: McpToolSummary[] = [
     name: 'morphology_dual_transform',
     description:
       'Step a constituted formation through the reciprocal Dodecahedron <-> Icosahedron dual transform while preserving internal organization and lineage.',
+  },
+  {
+    name: 'generative_state',
+    description:
+      'Inspect federated systems (active, partial, dormant/offloaded, dissolved), mesh links, mobile swarms, and upstream authority provenance.',
+  },
+  {
+    name: 'generative_assemble_system',
+    description:
+      'Contextually assemble a new sandbox-verified computational system with canonical 13-field address, FractalAddressSpace, PhaseSpace, and MorphMir checkpoint relative to a human Subject in Space (Position 5).',
+  },
+  {
+    name: 'generative_suspend_offload',
+    description:
+      'Capture a lossless MorphMir checkpoint and genuinely offload a system runtime from active RAM while keeping it registered and addressable while dormant.',
+  },
+  {
+    name: 'generative_reconstruct_system',
+    description:
+      'Restore a suspended or dissolved system from MorphMir storage (exact restoration, versioned reconstruction, or partial instantiation).',
+  },
+  {
+    name: 'generative_mesh_invoke',
+    description:
+      'Invoke an authorized federated system across the Semantic SpaceTime mesh with optional wake-on-demand while enforcing Base privacy and private-state isolation.',
+  },
+  {
+    name: 'generative_swarm_form',
+    description:
+      'Form a contextual mobile swarm from existing constituents wired to the 4 established factories (tool-factory, neural-net-maker, model-maker, foundry).',
+  },
+  {
+    name: 'generative_swarm_visit',
+    description:
+      'Dispatch a mobile swarm across the federated mesh to visit a target system, execute Klein-witnessed factory operations, acquire authorized non-private properties, and deliver contributions.',
+  },
+  {
+    name: 'generative_swarm_recompose',
+    description:
+      'Recompose an existing swarm into a new formation for a new occasion or purpose while preserving constituent identity, acquired properties, and lineage.',
+  },
+  {
+    name: 'generative_inspect_substructure',
+    description:
+      'Inspect domain-scoped Human Design Gate/Line/Color/Tone/Base substructure with Ra Uru Hu COLORS p. 40 Base tables, Tone separation, and harmonic involution T(c) = 1 + ((c+2) mod 6).',
   },
 ];
 
@@ -1505,6 +1552,294 @@ class AutoMindMcpHost {
             newLevel: result.newLevel,
             totalLevels: result.formation.dualHierarchy.length,
           });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 32. generative_state
+    server.registerTool(
+      'generative_state',
+      {
+        description:
+          'Inspect federated systems, mesh links, mobile swarms, and upstream authority provenance scoped to the calling agent.',
+        inputSchema: {
+          subjectId: z.string().optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          const snapshot = await generativeSystemsEngine.getSnapshot(
+            agent.id,
+            args.subjectId ?? null
+          );
+          return formatToolResult({ ok: true, ...snapshot });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 33. generative_assemble_system
+    server.registerTool(
+      'generative_assemble_system',
+      {
+        description:
+          'Assemble a new sandbox-verified computational system relative to a human Subject (Space Position 5), purpose, and occasion.',
+        inputSchema: {
+          name: z.string().min(1),
+          purpose: z.string().min(3),
+          occasion: z.string().min(1),
+          subjectId: z.string().optional(),
+          visibility: z.enum(['private', 'federated']).optional(),
+          verifyInSandbox: z.boolean().optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('execute') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Assembling a generative system requires execute scope.');
+          }
+          const system = await generativeSystemsEngine.assembleGenerativeSystem({
+            name: args.name,
+            purpose: args.purpose,
+            occasion: args.occasion,
+            subjectId: args.subjectId,
+            actorAgentId: agent.id,
+            visibility: args.visibility,
+            verifyInSandbox: args.verifyInSandbox !== false,
+          });
+          return formatToolResult({ ok: true, system });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 34. generative_suspend_offload
+    server.registerTool(
+      'generative_suspend_offload',
+      {
+        description:
+          'Checkpoint a system to MorphMir storage and genuinely offload its active runtime from RAM while keeping it addressable.',
+        inputSchema: {
+          systemId: z.string().min(1),
+          reason: z.string().optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('write') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Suspending a system requires write scope.');
+          }
+          const result = await generativeSystemsEngine.suspendAndOffload(
+            args.systemId,
+            agent.id,
+            args.reason
+          );
+          return formatToolResult({ ok: true, ...result });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 35. generative_reconstruct_system
+    server.registerTool(
+      'generative_reconstruct_system',
+      {
+        description:
+          'Reconstruct a suspended or dissolved system from MorphMir storage (exact restoration, versioned reconstruction, or partial instantiation).',
+        inputSchema: {
+          systemId: z.string().min(1),
+          versionId: z.string().optional(),
+          partialConstituentIds: z.array(z.string()).optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('write') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Reconstructing a system requires write scope.');
+          }
+          const result = await generativeSystemsEngine.reconstructSystem({
+            systemId: args.systemId,
+            actorAgentId: agent.id,
+            versionId: args.versionId,
+            partialConstituentIds: args.partialConstituentIds,
+          });
+          return formatToolResult({ ok: true, ...result });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 36. generative_mesh_invoke
+    server.registerTool(
+      'generative_mesh_invoke',
+      {
+        description:
+          'Invoke a federated system across the mesh with optional wake-on-demand while enforcing permissions and private-state isolation.',
+        inputSchema: {
+          fromSystemId: z.string().min(1),
+          targetSystemId: z.string().min(1),
+          action: z.string().min(1),
+          autoWake: z.boolean().optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('execute') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Federated mesh invocation requires execute scope.');
+          }
+          const outcome = await generativeSystemsEngine.invokeAcrossMesh({
+            fromSystemId: args.fromSystemId,
+            targetSystemId: args.targetSystemId,
+            actorAgentId: agent.id,
+            action: args.action,
+            autoWake: args.autoWake !== false,
+          });
+          return formatToolResult(outcome);
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 37. generative_swarm_form
+    server.registerTool(
+      'generative_swarm_form',
+      {
+        description:
+          'Form a contextual mobile swarm from existing constituents using the 4 established factory authorities.',
+        inputSchema: {
+          name: z.string().min(1),
+          purpose: z.string().min(3),
+          occasion: z.string().min(1),
+          subjectId: z.string().optional(),
+          constituentIds: z.array(z.string()).optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('write') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Forming a swarm requires write scope.');
+          }
+          const swarm = await generativeSystemsEngine.formSwarm({
+            name: args.name,
+            purpose: args.purpose,
+            occasion: args.occasion,
+            subjectId: args.subjectId,
+            actorAgentId: agent.id,
+            constituentIds: args.constituentIds,
+          });
+          return formatToolResult({ ok: true, swarm });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 38. generative_swarm_visit
+    server.registerTool(
+      'generative_swarm_visit',
+      {
+        description:
+          'Dispatch a mobile swarm to visit a target system, execute Klein-witnessed factory steps, acquire non-private properties, and contribute.',
+        inputSchema: {
+          swarmId: z.string().min(1),
+          targetSystemId: z.string().min(1),
+          intent: z.string().min(2),
+          autoWake: z.boolean().optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('execute') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Dispatching a swarm visit requires execute scope.');
+          }
+          const result = await generativeSystemsEngine.visitSystem({
+            swarmId: args.swarmId,
+            targetSystemId: args.targetSystemId,
+            actorAgentId: agent.id,
+            intent: args.intent,
+            autoWake: args.autoWake !== false,
+          });
+          return formatToolResult({
+            ok: true,
+            visit: result.visit,
+            swarmLifecycle: result.swarm.lifecycle,
+            targetLifecycle: result.targetSystem.lifecycle,
+          });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 39. generative_swarm_recompose
+    server.registerTool(
+      'generative_swarm_recompose',
+      {
+        description:
+          'Recompose an existing swarm into a new formation for a new occasion/purpose while preserving constituent identity, acquired properties, and lineage.',
+        inputSchema: {
+          sourceSwarmId: z.string().min(1),
+          name: z.string().min(1),
+          purpose: z.string().min(3),
+          occasion: z.string().min(1),
+          subjectId: z.string().optional(),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          if (!agent.scopes.includes('write') && !agent.isAdminPrincipal) {
+            throw new ForbiddenError('Recomposing a swarm requires write scope.');
+          }
+          const swarm = await generativeSystemsEngine.recomposeSwarm({
+            sourceSwarmId: args.sourceSwarmId,
+            name: args.name,
+            purpose: args.purpose,
+            occasion: args.occasion,
+            subjectId: args.subjectId,
+            actorAgentId: agent.id,
+          });
+          return formatToolResult({ ok: true, swarm });
+        } catch (err) {
+          return formatToolError(err);
+        }
+      }
+    );
+
+    // 40. generative_inspect_substructure
+    server.registerTool(
+      'generative_inspect_substructure',
+      {
+        description:
+          'Inspect domain-scoped Human Design Gate/Line/Color/Tone/Base substructure with Ra Uru Hu COLORS p. 40 Base table and harmonic involution T(c) = 1 + ((c+2) mod 6).',
+        inputSchema: {
+          gate: z.number().int().min(1).max(64),
+          line: z.number().int().min(1).max(6),
+          color: z.number().int().min(1).max(6),
+          tone: z.number().int().min(1).max(6),
+          base: z.number().int().min(1).max(5),
+          domain: z.enum(['motivation', 'determination', 'environment', 'view']),
+        },
+      },
+      async (args) => {
+        this.totalCalls++;
+        try {
+          const report = inspectSubstructure(args);
+          return formatToolResult({ ok: true, report });
         } catch (err) {
           return formatToolError(err);
         }

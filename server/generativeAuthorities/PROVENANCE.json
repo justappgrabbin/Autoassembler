@@ -1,0 +1,143 @@
+{
+  "sourceRepository": "https://github.com/justappgrabbin/Generative-address-system",
+  "sourceCommit": "ce1704d5d53d5729b499463f7eeaf5dcd5091550",
+  "vendoredAt": "2026-12-10T06:37:13.841Z",
+  "fileCount": 27,
+  "files": [
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/constants.js",
+      "sha256": "950e5d751a7078bb1df3ff129c6b43e68bc90a7c48a3c2484aa0624ed7ecc5f7",
+      "bytes": 2595
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/canonical-address.mjs",
+      "sha256": "e286fb2a845214a977d9c1a8eb9729ee21d133d606f34508e66fdc4675055cbc",
+      "bytes": 3805
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/integration/canonical-address-code.js",
+      "sha256": "8a77fd0d570c1ed73dad83f0125f2f2280244d0f919ce4cd3704a3bb30c7ea08",
+      "bytes": 1758
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/engine/v2/phase_space_engine.js",
+      "sha256": "f2d6743bb27d28e55ca3900d19be35ea4621176c45ae490fd1a99af9221a38c3",
+      "bytes": 22933
+    },
+    {
+      "remotePath": "extensions/generative-address-morphology/src/core/strict-address.mjs",
+      "sha256": "4f88415d2b413d87756237185a409cd0ac87932a29b2e18f1a0e7db893af3106",
+      "bytes": 3524
+    },
+    {
+      "remotePath": "extensions/generative-address-morphology/src/core/structural-space.mjs",
+      "sha256": "e45b0802ba06488e16c573380afd9db9f03ce154e8e4f2e3cc647a28dc6a53d9",
+      "bytes": 18799
+    },
+    {
+      "remotePath": "extensions/generative-address-morphology/src/core/structural-dynamics.mjs",
+      "sha256": "0e9eae6bdea15ce9775533ff5f6bd61ea03712d0e341fedb75e69795f629d1e7",
+      "bytes": 3620
+    },
+    {
+      "remotePath": "extensions/morphmir-memory/src/index.mjs",
+      "sha256": "2a946c373e74ded299eb0de490ea98b83fbd895f9845796a80a0e580c3f4c5b4",
+      "bytes": 9002
+    },
+    {
+      "remotePath": "src/klein-tool-state.mjs",
+      "sha256": "654da8ee9c3cc3e09856827b28b14b911182ef5fd448c55247b2ea2c84c82896",
+      "bytes": 4222
+    },
+    {
+      "remotePath": "extensions/klein-neural-symbolic/src/klein-neural-symbolic.mjs",
+      "sha256": "696bdad2ece1aff9d4167fb7f9460e43ab49d734ef848f6ccff9a80ac324b96a",
+      "bytes": 5392
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/chains.js",
+      "sha256": "d2284c907382dd0fde50020e1d79f3c503280a59691714227975ab3e99e376da",
+      "bytes": 27886
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/automata/tools/tool-16-morph-mir.js",
+      "sha256": "ba6ec04ebcc8eb37187518b4e712646a951c3627c91873a7df5311caba3db9b5",
+      "bytes": 30103
+    },
+    {
+      "remotePath": "extensions/translation-layer/src/sha256.mjs",
+      "sha256": "4a4494a91ba180e9d1fa7dd0b131c7d3be9afbfec44ec7358f177091ce42bb00",
+      "bytes": 2305
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/claim-status.js",
+      "sha256": "092e89e3cdab43f19fa7606654db494241f2257114872ba3359eff2ba2644bfe",
+      "bytes": 9325
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/engine/canon-registry.js",
+      "sha256": "206b1ebcf70d4dce1b0bae4144db5aa95b4044117ef27602e4fe07c3c693085c",
+      "bytes": 9160
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/automata/automaton.js",
+      "sha256": "f58e73eec79019f51883f48e0a36fe21f1a89e6f30bba0777df3909f18be8e9a",
+      "bytes": 11159
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/experiments/scale/controls.js",
+      "sha256": "8d1fbe1ba87f9c37635c3004a6bf741682349347830d7e73efb69180db787372",
+      "bytes": 9306
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/dimension-canon.js",
+      "sha256": "6be371dc1f2c4caf4c0e08272990327d8c07e307d47027cc9fdf3e973951b1b3",
+      "bytes": 10804
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/transitions.js",
+      "sha256": "2560e3e0b658d27f918c6d8861ad4fc4974cc51a3344c3047cf175a52bd45a29",
+      "bytes": 3976
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/sounds.js",
+      "sha256": "146cecee8e49a20b62849deeb60d36bd31e5f3a9531ed85688783b97936467b9",
+      "bytes": 3189
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/colors.js",
+      "sha256": "d7cd613040b0a82e22bdf2d49a49f19d1bc6b510a248b1ca6e9b310f48feab64",
+      "bytes": 3561
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/dimensions.js",
+      "sha256": "7c08581a981564f85b63bd5ebf66198a262344e4aac79dd77794be813c0e0f09",
+      "bytes": 1726
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/primitive-dimensions.js",
+      "sha256": "541362c6fa937ff61133ec97dcf2f71068b4aef3db905f81d06de62d032e9999",
+      "bytes": 30563
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/addressing.js",
+      "sha256": "8ded17f32b55db30b7671749a70e9622b0f85d05ee910ab07f6da0a0c2354704",
+      "bytes": 3953
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/features.js",
+      "sha256": "6193e678fd1c75356d84f417d98304d813b6f7828835122157128c7b9c09fdb5",
+      "bytes": 7371
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/letters.js",
+      "sha256": "8b327c644800f0ef0db0c5f0c6bf19951317a37603ebee08ffd7b40c0a32fbb8",
+      "bytes": 2274
+    },
+    {
+      "remotePath": "authorities/execution-spine/src/pure-synthia/state-space/fragments.js",
+      "sha256": "af083ad4b23f58625b064c793c7db96af05bf545ad10ef3c9f3255514de57cfd",
+      "bytes": 32618
+    }
+  ]
+}

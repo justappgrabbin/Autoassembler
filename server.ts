@@ -26,6 +26,15 @@ import {
   HUMAN_DESIGN_CHANNELS,
   morphologicalEngine,
 } from './server/morphologicalEngine.ts';
+import { generativeSystemsEngine } from './server/generativeSystemsEngine.ts';
+import {
+  BASE_TABLE,
+  COLOR_DOMAIN_TABLES,
+  DIMENSIONAL_MAPPING_RECONCILIATION,
+  TONE_TABLE,
+  getAuthorityProvenance,
+  inspectSubstructure,
+} from './server/generativeAuthorities/index.ts';
 import { runAcceptanceProofSuite } from './server/acceptanceSuite.ts';
 import { mcpHost } from './server/mcpServer.ts';
 import {
@@ -2002,6 +2011,415 @@ async function startServer() {
       res.status(400).json({
         error: err instanceof Error ? err.message : 'Dual recursion step failed.',
       });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Generative Address System, State-Space Persistence, Federated Mesh & Swarms
+  // ---------------------------------------------------------------------------
+
+  const sendGenerativeError = (res: express.Response, err: unknown, fallback: string) => {
+    if (err instanceof AuthError) {
+      res.status(401).json({ error: err.message });
+      return;
+    }
+    if (err instanceof ForbiddenError) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    if (err instanceof NotFoundError) {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    res.status(400).json({ error: err instanceof Error ? err.message : fallback });
+  };
+
+  app.get('/api/generative/state', requireAgentAuth('read'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId : null;
+      const snapshot = await generativeSystemsEngine.getSnapshot(agent.id, subjectId);
+      res.json(snapshot);
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to load generative systems state.');
+    }
+  });
+
+  app.get('/api/generative/authorities', requireAgentAuth('read'), (_req, res) => {
+    res.json({
+      provenance: getAuthorityProvenance(),
+      dimensionalReconciliation: DIMENSIONAL_MAPPING_RECONCILIATION,
+      baseTable: BASE_TABLE,
+      colorDomainTables: COLOR_DOMAIN_TABLES,
+      toneTable: TONE_TABLE,
+    });
+  });
+
+  app.get('/api/generative/systems/:systemId', requireAgentAuth('read'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const subjectId = typeof req.query.subjectId === 'string' ? req.query.subjectId : null;
+      const system = await generativeSystemsEngine.getSystem(
+        String(req.params.systemId),
+        agent.id,
+        subjectId
+      );
+      res.json({ system });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to load federated system.');
+    }
+  });
+
+  app.post('/api/generative/systems/assemble', requireAgentAuth('execute'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const system = await generativeSystemsEngine.assembleGenerativeSystem({
+        name: String(body.name || 'Contextual System'),
+        purpose: String(body.purpose || ''),
+        occasion: String(body.occasion || 'general'),
+        subjectId: typeof body.subjectId === 'string' ? body.subjectId : undefined,
+        actorAgentId: agent.id,
+        visibility: body.visibility === 'private' ? 'private' : 'federated',
+        authorizedAgentIds: Array.isArray(body.authorizedAgentIds)
+          ? body.authorizedAgentIds.map(String)
+          : undefined,
+        authorizedSubjectIds: Array.isArray(body.authorizedSubjectIds)
+          ? body.authorizedSubjectIds.map(String)
+          : undefined,
+        allowSwarmVisit: typeof body.allowSwarmVisit === 'boolean' ? body.allowSwarmVisit : undefined,
+        allowContribution:
+          typeof body.allowContribution === 'boolean' ? body.allowContribution : undefined,
+        allowWakeOnDemand:
+          typeof body.allowWakeOnDemand === 'boolean' ? body.allowWakeOnDemand : undefined,
+        constituentIds: Array.isArray(body.constituentIds)
+          ? body.constituentIds.map(String)
+          : undefined,
+        initialAppState:
+          body.initialAppState && typeof body.initialAppState === 'object'
+            ? (body.initialAppState as Record<string, unknown>)
+            : undefined,
+        initialPrivateState:
+          body.initialPrivateState && typeof body.initialPrivateState === 'object'
+            ? (body.initialPrivateState as Record<string, unknown>)
+            : undefined,
+        unfinishedOperations: Array.isArray(body.unfinishedOperations)
+          ? (body.unfinishedOperations as Array<{
+              title: string;
+              stepIndex?: number;
+              totalSteps?: number;
+              continuationCursor?: string;
+              pendingPayload?: Record<string, unknown>;
+            }>)
+          : undefined,
+        operationKind: body.operationKind === 'recomposition' ? 'recomposition' : 'generative-formation',
+        verifyInSandbox: body.verifyInSandbox !== false,
+      });
+      res.status(201).json({ system });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to assemble generative system.');
+    }
+  });
+
+  app.post('/api/generative/systems/:systemId/mutate', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const system = await generativeSystemsEngine.mutateSystemState({
+        systemId: String(req.params.systemId),
+        actorAgentId: agent.id,
+        actorSubjectId: typeof body.actorSubjectId === 'string' ? body.actorSubjectId : null,
+        applicationStatePatch:
+          body.applicationStatePatch && typeof body.applicationStatePatch === 'object'
+            ? (body.applicationStatePatch as Record<string, unknown>)
+            : undefined,
+        privateStatePatch:
+          body.privateStatePatch && typeof body.privateStatePatch === 'object'
+            ? (body.privateStatePatch as Record<string, unknown>)
+            : undefined,
+        runtimeDependenciesPatch:
+          body.runtimeDependenciesPatch && typeof body.runtimeDependenciesPatch === 'object'
+            ? (body.runtimeDependenciesPatch as Record<string, string>)
+            : undefined,
+        addUnfinishedOperation:
+          body.addUnfinishedOperation && typeof body.addUnfinishedOperation === 'object'
+            ? (body.addUnfinishedOperation as {
+                title: string;
+                stepIndex?: number;
+                totalSteps?: number;
+                continuationCursor?: string;
+                pendingPayload?: Record<string, unknown>;
+              })
+            : undefined,
+        advancePhase: Boolean(body.advancePhase),
+        note: typeof body.note === 'string' ? body.note : undefined,
+      });
+      res.json({ system });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to mutate system state.');
+    }
+  });
+
+  app.post('/api/generative/systems/:systemId/checkpoint', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const checkpoint = await generativeSystemsEngine.captureCheckpoint(
+        String(req.params.systemId),
+        agent.id,
+        typeof body.label === 'string' && body.label.trim() ? body.label.trim() : 'manual-checkpoint'
+      );
+      res.status(201).json({ checkpoint });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to capture MorphMir checkpoint.');
+    }
+  });
+
+  app.post(
+    '/api/generative/systems/:systemId/suspend-offload',
+    requireAgentAuth('write'),
+    async (req, res) => {
+      try {
+        const agent = (req as AuthedRequest).agent!;
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const result = await generativeSystemsEngine.suspendAndOffload(
+          String(req.params.systemId),
+          agent.id,
+          typeof body.reason === 'string' ? body.reason : undefined
+        );
+        res.json(result);
+      } catch (err) {
+        sendGenerativeError(res, err, 'Failed to suspend and offload system.');
+      }
+    }
+  );
+
+  app.post('/api/generative/systems/:systemId/dissolve', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const system = await generativeSystemsEngine.dissolveSystem(
+        String(req.params.systemId),
+        agent.id,
+        typeof body.reason === 'string' ? body.reason : undefined
+      );
+      res.json({ system });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to dissolve system.');
+    }
+  });
+
+  app.post('/api/generative/systems/:systemId/reconstruct', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await generativeSystemsEngine.reconstructSystem({
+        systemId: String(req.params.systemId),
+        actorAgentId: agent.id,
+        actorSubjectId: typeof body.actorSubjectId === 'string' ? body.actorSubjectId : null,
+        versionId: typeof body.versionId === 'string' && body.versionId.trim() ? body.versionId.trim() : undefined,
+        partialConstituentIds: Array.isArray(body.partialConstituentIds)
+          ? body.partialConstituentIds.map(String)
+          : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to reconstruct system.');
+    }
+  });
+
+  app.post('/api/generative/systems/:systemId/permissions', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const system = await generativeSystemsEngine.updatePermissions({
+        systemId: String(req.params.systemId),
+        actorAgentId: agent.id,
+        visibility:
+          body.visibility === 'private' || body.visibility === 'federated' ? body.visibility : undefined,
+        authorizedAgentIds: Array.isArray(body.authorizedAgentIds)
+          ? body.authorizedAgentIds.map(String)
+          : undefined,
+        authorizedSubjectIds: Array.isArray(body.authorizedSubjectIds)
+          ? body.authorizedSubjectIds.map(String)
+          : undefined,
+        allowSwarmVisit: typeof body.allowSwarmVisit === 'boolean' ? body.allowSwarmVisit : undefined,
+        allowContribution:
+          typeof body.allowContribution === 'boolean' ? body.allowContribution : undefined,
+        allowWakeOnDemand:
+          typeof body.allowWakeOnDemand === 'boolean' ? body.allowWakeOnDemand : undefined,
+        allowPrivateStateExport:
+          typeof body.allowPrivateStateExport === 'boolean'
+            ? body.allowPrivateStateExport
+            : undefined,
+      });
+      res.json({ system });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to update system permissions.');
+    }
+  });
+
+  app.post('/api/generative/mesh/link', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const validRelations = new Set(['CONTAINS', 'FOLLOWS', 'NEAR', 'EXPRESSES']);
+      const relation = validRelations.has(String(body.relation))
+        ? (String(body.relation) as 'CONTAINS' | 'FOLLOWS' | 'NEAR' | 'EXPRESSES')
+        : 'EXPRESSES';
+      const link = await generativeSystemsEngine.linkSystems({
+        fromSystemId: String(body.fromSystemId || ''),
+        toSystemId: String(body.toSystemId || ''),
+        relation,
+        label: String(body.label || ''),
+        actorAgentId: agent.id,
+      });
+      res.status(201).json({ link });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to link federated systems.');
+    }
+  });
+
+  app.post('/api/generative/mesh/invoke', requireAgentAuth('execute'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const outcome = await generativeSystemsEngine.invokeAcrossMesh({
+        fromSystemId: String(body.fromSystemId || ''),
+        targetSystemId: String(body.targetSystemId || ''),
+        actorAgentId: agent.id,
+        actorSubjectId: typeof body.actorSubjectId === 'string' ? body.actorSubjectId : null,
+        action: String(body.action || 'ping'),
+        payload:
+          body.payload && typeof body.payload === 'object'
+            ? (body.payload as Record<string, unknown>)
+            : undefined,
+        autoWake: body.autoWake !== false,
+        partialConstituentIds: Array.isArray(body.partialConstituentIds)
+          ? body.partialConstituentIds.map(String)
+          : undefined,
+      });
+      res.json(outcome);
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to invoke federated system across mesh.');
+    }
+  });
+
+  app.post('/api/generative/swarms/form', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const swarm = await generativeSystemsEngine.formSwarm({
+        name: String(body.name || 'Mobile Swarm'),
+        purpose: String(body.purpose || ''),
+        occasion: String(body.occasion || 'general'),
+        subjectId: typeof body.subjectId === 'string' ? body.subjectId : undefined,
+        actorAgentId: agent.id,
+        constituentIds: Array.isArray(body.constituentIds)
+          ? body.constituentIds.map(String)
+          : undefined,
+        parentSwarmId: typeof body.parentSwarmId === 'string' ? body.parentSwarmId : null,
+      });
+      res.status(201).json({ swarm });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to form contextual swarm.');
+    }
+  });
+
+  app.post('/api/generative/swarms/:swarmId/visit', requireAgentAuth('execute'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = await generativeSystemsEngine.visitSystem({
+        swarmId: String(req.params.swarmId),
+        targetSystemId: String(body.targetSystemId || ''),
+        actorAgentId: agent.id,
+        actorSubjectId: typeof body.actorSubjectId === 'string' ? body.actorSubjectId : null,
+        intent: String(body.intent || 'collaborate'),
+        factorySteps: Array.isArray(body.factorySteps)
+          ? (body.factorySteps as Array<{
+              id: string;
+              op: 'mesh.invoke' | 'neural.build' | 'model.train' | 'foundry.build';
+              input?: Record<string, unknown>;
+            }>)
+          : undefined,
+        contribution:
+          body.contribution && typeof body.contribution === 'object'
+            ? (body.contribution as { key: string; value: Record<string, unknown> })
+            : undefined,
+        autoWake: body.autoWake !== false,
+      });
+      res.json(result);
+    } catch (err) {
+      sendGenerativeError(res, err, 'Swarm visit failed.');
+    }
+  });
+
+  app.post('/api/generative/swarms/:swarmId/recompose', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const swarm = await generativeSystemsEngine.recomposeSwarm({
+        sourceSwarmId: String(req.params.swarmId),
+        name: String(body.name || 'Recomposed Swarm'),
+        purpose: String(body.purpose || ''),
+        occasion: String(body.occasion || 'recomposed'),
+        subjectId: typeof body.subjectId === 'string' ? body.subjectId : undefined,
+        actorAgentId: agent.id,
+        addConstituentIds: Array.isArray(body.addConstituentIds)
+          ? body.addConstituentIds.map(String)
+          : undefined,
+        removeConstituentIds: Array.isArray(body.removeConstituentIds)
+          ? body.removeConstituentIds.map(String)
+          : undefined,
+      });
+      res.status(201).json({ swarm });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Swarm recomposition failed.');
+    }
+  });
+
+  app.post('/api/generative/swarms/:swarmId/suspend', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const swarm = await generativeSystemsEngine.suspendSwarm(String(req.params.swarmId), agent.id);
+      res.json({ swarm });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to suspend swarm.');
+    }
+  });
+
+  app.post('/api/generative/swarms/:swarmId/reconstruct', requireAgentAuth('write'), async (req, res) => {
+    try {
+      const agent = (req as AuthedRequest).agent!;
+      const swarm = await generativeSystemsEngine.reconstructSwarm(
+        String(req.params.swarmId),
+        agent.id
+      );
+      res.json({ swarm });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Failed to reconstruct swarm.');
+    }
+  });
+
+  app.post('/api/generative/substructure/inspect', requireAgentAuth('read'), (req, res) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const report = inspectSubstructure({
+        gate: Number(body.gate),
+        line: Number(body.line),
+        color: Number(body.color),
+        tone: Number(body.tone),
+        base: Number(body.base),
+        domain: String(body.domain || 'motivation') as
+          | 'motivation'
+          | 'determination'
+          | 'environment'
+          | 'view',
+      });
+      res.json({ report });
+    } catch (err) {
+      sendGenerativeError(res, err, 'Invalid substructure coordinate.');
     }
   });
 
