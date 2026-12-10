@@ -98,6 +98,7 @@ import { SavedArtifactsView } from './components/SavedArtifactsView';
 import { SaveClearModal } from './components/SaveClearModal';
 import { ChangeRequestsView } from './components/ChangeRequestsView';
 import { AssignmentEngineView } from './components/AssignmentEngineView';
+import { SwarmWorkerPanel } from './components/SwarmWorkerPanel';
 import { SettingsMcpView } from './components/SettingsMcpView';
 import { RepoTranslatorView } from './components/RepoTranslatorView';
 import { PlannerView } from './components/PlannerView';
@@ -2847,6 +2848,8 @@ export default function ${componentName}() {
           )}
 
           {section === 'settings' && (
+            <>
+            <SwarmWorkerPanel adminToken={studioAdminToken || ''}/>
             <SettingsMcpView
               appName={appName}
               pieces={pieces}
@@ -2866,6 +2869,7 @@ export default function ${componentName}() {
               onGoToSolver={() => setSection('solver')}
               onGoToRequests={() => setSection('requests')}
             />
+            </>
           )}
         </main>
       </div>
