@@ -1,0 +1,13 @@
+import {createSwarmWorkerController} from './server/swarmWorkerController.mjs';
+import assert from 'node:assert/strict';
+import {mkdtemp,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+const root=await mkdtemp(join(tmpdir(),'worker-test-')), worker=join(root,'worker.mjs');
+await writeFile(worker,"console.log('ran');");
+const c=createSwarmWorkerController(root,worker);
+assert.equal(c.start().status,'running');assert.throws(()=>c.start());
+for(let i=0;i<100&&c.status().status==='running';i++)await new Promise(r=>setTimeout(r,20));
+assert.equal(c.status().status,'completed');assert.match(c.status().output,/ran/);
+assert.throws(()=>createSwarmWorkerController(null,worker).start());
+console.log('Worker controller checks passed');
