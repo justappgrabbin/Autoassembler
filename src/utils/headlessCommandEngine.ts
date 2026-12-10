@@ -8,6 +8,7 @@ import type {
 export interface HeadlessChatResult {
   reply: string;
   actions: AiWorkspaceAction[];
+  previewFiles?: AiWorkspaceAction[];
   runSandboxMode?: 'compile' | 'test' | 'auto';
 }
 
@@ -185,7 +186,11 @@ function interpretFileEdits(input: string, pieces: MeshPiece[], preview: boolean
       const { piece, content } = drafts.get(pieceId!)!;
       return describeLineChanges(piece.normalizedPath || piece.name, piece.content, content);
     });
-    return { reply: ['Preview only. Run edit files to apply.', ...changes].join('\n\n'), actions: [] };
+    return {
+      reply: ['Preview only. Run edit files to apply.', ...changes].join('\n\n'),
+      actions: [],
+      previewFiles: actions,
+    };
   }
   return {
     reply: actions.length ? 'Applied exact text edits locally.' : 'The file contents already match the requested result.',
