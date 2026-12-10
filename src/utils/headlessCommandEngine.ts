@@ -88,7 +88,33 @@ export default function ${compName}() {
 `;
 }
 
-function interpretFileEdits(input: string, pieces: MeshPiece[]): HeadlessChatResult {
+function describeLineChanges(path: string, before: string, after: string): string {
+  const oldLines = before.split('\n');
+  const newLines = after.split('\n');
+  let start = 0;
+  while (start < Math.min(oldLines.length, newLines.length) && oldLines[start] === newLines[start]) {
+    start++;
+  }
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+  const excerpt = (lines: string[], end: number, prefix: string) => {
+    const shown = lines.slice(start, Math.min(end, start + 12));
+    const result = shown.map((line) => prefix + line.slice(0, 200) + (line.length > 200 ? '…' : ''));
+    if (end > start + shown.length) result.push(prefix + '…');
+    return result;
+  };
+  return [
+    `${path} (from line ${start + 1})`,
+    ...excerpt(oldLines, oldEnd, '- '),
+    ...excerpt(newLines, newEnd, '+ '),
+  ].join('\n');
+}
+
+function interpretFileEdits(input: string, pieces: MeshPiece[], preview: boolean): HeadlessChatResult {
   const reject = (reason: string): HeadlessChatResult => ({
     reply: `No files changed. ${reason}`,
     actions: [],
@@ -108,13 +134,14 @@ function interpretFileEdits(input: string, pieces: MeshPiece[]): HeadlessChatRes
   for (const [index, command] of commands.entries()) {
     const step = `Edit ${index + 1}`;
     if (!command || typeof command !== 'object') return reject(`${step} must be an object.`);
-    const { file, from, to, all = false } = command;
+    const { file, from, to, all = false, operation = 'replace' } = command;
     if (
       typeof file !== 'string' || !file.trim() ||
-      typeof from !== 'string' || !from ||
-      typeof to !== 'string' || typeof all !== 'boolean'
+      typeof to !== 'string' || typeof all !== 'boolean' ||
+      !['replace', 'prepend', 'append'].includes(operation) ||
+      (operation === 'replace' && (typeof from !== 'string' || !from))
     ) {
-      return reject(`${step} needs a file, nonempty from text, and to text. The optional all flag is boolean.`);
+      return reject(`${step} needs a file and to text. Replace also needs nonempty from text. Use operation append or prepend to insert text.`);
     }
 
     const matches = pieces.filter((piece) =>
@@ -129,6 +156,11 @@ function interpretFileEdits(input: string, pieces: MeshPiece[]): HeadlessChatRes
     }
 
     const content = drafts.get(piece.id)?.content ?? piece.content;
+    if (operation === 'append' || operation === 'prepend') {
+      const updated = operation === 'append' ? content + to : to + content;
+      drafts.set(piece.id, { piece, content: updated });
+      continue;
+    }
     const sections = content.split(from);
     if (sections.length === 1) return reject(`${step} could not find the exact text in "${file}".`);
     if (!all && sections.length !== 2) {
@@ -148,6 +180,13 @@ function interpretFileEdits(input: string, pieces: MeshPiece[]): HeadlessChatRes
       summary: `Edited "${piece.normalizedPath || piece.name}" locally`,
     });
   }
+  if (preview && actions.length) {
+    const changes = actions.map(({ pieceId }) => {
+      const { piece, content } = drafts.get(pieceId!)!;
+      return describeLineChanges(piece.normalizedPath || piece.name, piece.content, content);
+    });
+    return { reply: ['Preview only. Run edit files to apply.', ...changes].join('\n\n'), actions: [] };
+  }
   return {
     reply: actions.length ? 'Applied exact text edits locally.' : 'The file contents already match the requested result.',
     actions,
@@ -165,8 +204,8 @@ export function interpretHeadlessChatRequest(
   layout: SuggestedLayoutConfig
 ): HeadlessChatResult {
   const msg = rawMessage.trim();
-  const fileEdits = /^edit files\b/i.exec(msg);
-  if (fileEdits) return interpretFileEdits(msg.slice(fileEdits[0].length), pieces);
+  const fileEdits = /^(preview\s+)?edit files\b/i.exec(msg);
+  if (fileEdits) return interpretFileEdits(msg.slice(fileEdits[0].length), pieces, Boolean(fileEdits[1]));
 
   const lower = msg.toLowerCase();
   const actions: AiWorkspaceAction[] = [];
@@ -185,6 +224,7 @@ export function interpretHeadlessChatRequest(
         '• "link Home to Settings"\n' +
         '• "remove OldFile.tsx"\n' +
         '• edit files [{"file":"src/Home.tsx","from":"Welcome","to":"Hello"}]\n' +
+        '• prefix edit files with preview to see changes before applying. Use operation append or prepend to insert text.\n' +
         '• "run tests" or "compile check"',
       actions: [],
     };
