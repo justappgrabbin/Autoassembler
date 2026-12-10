@@ -50,9 +50,13 @@ function resolveFirebaseConfig(): Record<string, string> | null {
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let provider: GoogleAuthProvider | null = null;
+let authConfigurationError = 'Google Drive configuration is missing.';
 
 try {
   const resolvedConfig = resolveFirebaseConfig();
+  if (import.meta.env.VITE_DISABLE_GOOGLE_DRIVE === 'true') {
+    authConfigurationError = 'Google Drive was explicitly disabled at build time. Rebuild with VITE_DISABLE_GOOGLE_DRIVE=false.';
+  }
   if (resolvedConfig) {
     app = getApps().length > 0 ? getApp() : initializeApp(resolvedConfig);
     auth = getAuth(app);
@@ -64,8 +68,9 @@ try {
       prompt: 'select_account',
     });
   }
-} catch {
-  // Self-hosted offline mode: continue cleanly without Firebase/Google Drive auth
+} catch (error) {
+  authConfigurationError = `Google Drive initialization failed: ${error instanceof Error ? error.message : String(error)}`;
+  // Keep local ingestion available, but surface the actual initialization failure.
   app = null;
   auth = null;
   provider = null;
@@ -103,7 +108,7 @@ export const initAuth = (
 export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
   if (!auth || !provider) {
     throw new Error(
-      'Google Drive sign-in is disabled or unconfigured in this self-hosted instance. Use local file/ZIP upload or configure VITE_FIREBASE_* environment variables.'
+      authConfigurationError
     );
   }
   try {
