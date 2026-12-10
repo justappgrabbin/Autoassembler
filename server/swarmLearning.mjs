@@ -19,6 +19,7 @@ export async function createSwarmLearningSession(root, {unifiedRoot} = {}) {
       const dependencies=inspect?.(input.files);
       const baseline=await runHeadlessAssignment(input,emit,signal);
       if(baseline.verified || signal?.aborted) return {wiring,dependencies,baseline,verified:baseline.verified};
+      if(!spec) return {wiring,dependencies,baseline,verified:false};
       const path=spec.requirement.path;
       if(input.files.some(f=>f.path===path)) throw Error('V64 adapter only adds missing modules; existing files are preserved');
       const grown=enter(O,softwareHost(spec));
