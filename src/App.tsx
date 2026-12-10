@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
   CheckCircle2,
   Code2,
@@ -25,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
   getAccessToken,
+  type DriveUser,
   googleSignIn,
   initAuth,
   logout,
@@ -156,9 +156,11 @@ const SECTION_LABELS: Record<ActiveSection, string> = {
   settings: 'Settings & MCP',
 };
 
+const STANDALONE_ANDROID = import.meta.env.VITE_STANDALONE_ANDROID === 'true';
+
 const DEFAULT_RUNTIME_SETTINGS: AppRuntimeSettings = {
-  runtimeMode: 'llm',
-  autoSyncMcpWorkspace: true,
+  runtimeMode: STANDALONE_ANDROID ? 'headless' : 'llm',
+  autoSyncMcpWorkspace: !STANDALONE_ANDROID,
   defaultMaxCycles: 4,
   defaultVerifyMode: 'auto',
 };
@@ -305,7 +307,7 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Auth state (token strictly cached in memory inside googleAuth.ts + React state)
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<DriveUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -1346,14 +1348,6 @@ export default function ${componentName}() {
   const handleApplyAiActions = (actions: AiWorkspaceAction[]): string[] => {
     if (!Array.isArray(actions) || actions.length === 0) return [];
 
-    // Save Undo snapshot before mutating
-    setLastAiUndoSnapshot({
-      appName,
-      pieces,
-      customSuggestedLayout,
-      customEdges,
-    });
-
     let nextAppName = appName;
     let nextPieces = pieces.map((p) => ({ ...p }));
     let nextEdges = customEdges.map((e) => ({ ...e }));
@@ -1365,6 +1359,7 @@ export default function ${componentName}() {
     };
 
     const appliedSummaries: string[] = [];
+    const removedFiles: string[] = [];
 
     const norm = (val?: string) => (val ?? '').trim().toLowerCase();
 
@@ -1494,6 +1489,7 @@ export default function ${componentName}() {
         case 'remove_piece': {
           const targetPiece = findPieceByQuery(action.pieceId, action.pieceName || action.target);
           if (targetPiece) {
+            removedFiles.push(targetPiece.normalizedPath || targetPiece.name);
             nextPieces = nextPieces.filter((p) => p.id !== targetPiece.id);
             nextEdges = nextEdges.filter(
               (e) => e.fromId !== targetPiece.id && e.toId !== targetPiece.id
@@ -1656,7 +1652,14 @@ export default function ${componentName}() {
       }
     }
 
+    if (removedFiles.length && !window.confirm(
+      ['Remove these files from the workspace and apply the requested changes?', ...removedFiles].join('\n')
+    )) {
+      throw new Error('Change canceled. No workspace changes were applied.');
+    }
+
     if (appliedSummaries.length > 0) {
+      setLastAiUndoSnapshot({ appName, pieces, customSuggestedLayout, customEdges });
       setAppName(nextAppName);
       setPieces(layoutPiecesOnCanvas(nextPieces));
       setCustomEdges(nextEdges);

@@ -8,6 +8,7 @@ import type {
 export interface HeadlessChatResult {
   reply: string;
   actions: AiWorkspaceAction[];
+  previewFiles?: AiWorkspaceAction[];
   runSandboxMode?: 'compile' | 'test' | 'auto';
 }
 
@@ -22,15 +23,15 @@ function toComponentName(title: string): string {
 }
 
 function buildDeterministicPageCode(title: string, description: string): string {
-  const compName = toComponentName(title);
-  const safeTitle = title.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const safeDesc = description.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const compName = `Page${toComponentName(title)}`;
+  const safeTitle = JSON.stringify(title);
+  const safeDesc = JSON.stringify(description);
 
   return `import React, { useState } from 'react';
 
 export default function ${compName}() {
   const [items, setItems] = useState<string[]>([
-    'Primary ${safeTitle.replace(/'/g, '')} item',
+    ${JSON.stringify(`Primary ${title} item`)},
     'Secondary configuration entry',
   ]);
   const [draft, setDraft] = useState('');
@@ -47,8 +48,8 @@ export default function ${compName}() {
     <div className="min-h-screen bg-slate-50 p-6 text-slate-900">
       <div className="mx-auto max-w-2xl rounded-xl border border-slate-200 bg-white p-6 space-y-5">
         <div className="space-y-1">
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">${safeTitle}</h1>
-          <p className="text-sm text-slate-600">${safeDesc}</p>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900">{${safeTitle}}</h1>
+          <p className="text-sm text-slate-600">{${safeDesc}}</p>
         </div>
 
         <form onSubmit={addItem} className="flex gap-2">
@@ -88,6 +89,115 @@ export default function ${compName}() {
 `;
 }
 
+function describeLineChanges(path: string, before: string, after: string): string {
+  const oldLines = before.split('\n');
+  const newLines = after.split('\n');
+  let start = 0;
+  while (start < Math.min(oldLines.length, newLines.length) && oldLines[start] === newLines[start]) {
+    start++;
+  }
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+    oldEnd--;
+    newEnd--;
+  }
+  const excerpt = (lines: string[], end: number, prefix: string) => {
+    const shown = lines.slice(start, Math.min(end, start + 12));
+    const result = shown.map((line) => prefix + line.slice(0, 200) + (line.length > 200 ? '…' : ''));
+    if (end > start + shown.length) result.push(prefix + '…');
+    return result;
+  };
+  return [
+    `${path} (from line ${start + 1})`,
+    ...excerpt(oldLines, oldEnd, '- '),
+    ...excerpt(newLines, newEnd, '+ '),
+  ].join('\n');
+}
+
+function interpretFileEdits(input: string, pieces: MeshPiece[], preview: boolean): HeadlessChatResult {
+  const reject = (reason: string): HeadlessChatResult => ({
+    reply: `No files changed. ${reason}`,
+    actions: [],
+  });
+
+  let commands: unknown;
+  try {
+    commands = JSON.parse(input);
+  } catch {
+    return reject('Use a JSON array after edit files, with file, from, and to fields.');
+  }
+  if (!Array.isArray(commands) || commands.length === 0 || commands.length > 100) {
+    return reject('Provide between 1 and 100 edits.');
+  }
+
+  const drafts = new Map<string, { piece: MeshPiece; content: string }>();
+  for (const [index, command] of commands.entries()) {
+    const step = `Edit ${index + 1}`;
+    if (!command || typeof command !== 'object') return reject(`${step} must be an object.`);
+    const { file, from, to, all = false, operation = 'replace' } = command;
+    if (
+      typeof file !== 'string' || !file.trim() ||
+      typeof to !== 'string' || typeof all !== 'boolean' ||
+      !['replace', 'prepend', 'append'].includes(operation) ||
+      (operation === 'replace' && (typeof from !== 'string' || !from))
+    ) {
+      return reject(`${step} needs a file and to text. Replace also needs nonempty from text. Use operation append or prepend to insert text.`);
+    }
+
+    const matches = pieces.filter((piece) =>
+      [piece.id, piece.normalizedPath, piece.name].includes(file.trim())
+    );
+    if (matches.length !== 1) {
+      return reject(`${step} must identify one file. Use its full workspace path or ID.`);
+    }
+    const [piece] = matches;
+    if (!piece.contentLoaded || piece.contentError) {
+      return reject(`${step} requires loaded content for "${file}".`);
+    }
+
+    const content = drafts.get(piece.id)?.content ?? piece.content;
+    if (operation === 'append' || operation === 'prepend') {
+      const updated = operation === 'append' ? content + to : to + content;
+      drafts.set(piece.id, { piece, content: updated });
+      continue;
+    }
+    const sections = content.split(from);
+    if (sections.length === 1) return reject(`${step} could not find the exact text in "${file}".`);
+    if (!all && sections.length !== 2) {
+      return reject(`${step} matched multiple locations in "${file}". Use more context or set all to true.`);
+    }
+    drafts.set(piece.id, { piece, content: sections.join(to) });
+  }
+
+  const actions: AiWorkspaceAction[] = [];
+  for (const { piece, content } of drafts.values()) {
+    if (content === piece.content) continue;
+    if (!content.trim()) return reject(`The edits would leave "${piece.name}" empty.`);
+    actions.push({
+      type: 'update_piece',
+      pieceId: piece.id,
+      code: content,
+      summary: `Edited "${piece.normalizedPath || piece.name}" locally`,
+    });
+  }
+  if (preview && actions.length) {
+    const changes = actions.map(({ pieceId }) => {
+      const { piece, content } = drafts.get(pieceId!)!;
+      return describeLineChanges(piece.normalizedPath || piece.name, piece.content, content);
+    });
+    return {
+      reply: ['Preview only. Run edit files to apply.', ...changes].join('\n\n'),
+      actions: [],
+      previewFiles: actions,
+    };
+  }
+  return {
+    reply: actions.length ? 'Applied exact text edits locally.' : 'The file contents already match the requested result.',
+    actions,
+  };
+}
+
 /**
  * Deterministic, zero-LLM command & plain-language interpreter for Headless Mode.
  * Translates everyday workspace instructions directly into real AiWorkspaceAction operations.
@@ -99,6 +209,9 @@ export function interpretHeadlessChatRequest(
   layout: SuggestedLayoutConfig
 ): HeadlessChatResult {
   const msg = rawMessage.trim();
+  const fileEdits = /^(preview\s+)?edit files\b/i.exec(msg);
+  if (fileEdits) return interpretFileEdits(msg.slice(fileEdits[0].length), pieces, Boolean(fileEdits[1]));
+
   const lower = msg.toLowerCase();
   const actions: AiWorkspaceAction[] = [];
   const notes: string[] = [];
@@ -115,6 +228,8 @@ export function interpretHeadlessChatRequest(
         '• "rename Home to Overview" or "hide Debug"\n' +
         '• "link Home to Settings"\n' +
         '• "remove OldFile.tsx"\n' +
+        '• edit files [{"file":"src/Home.tsx","from":"Welcome","to":"Hello"}]\n' +
+        '• prefix edit files with preview to see changes before applying. Use operation append or prepend to insert text.\n' +
         '• "run tests" or "compile check"',
       actions: [],
     };
@@ -198,7 +313,7 @@ export function interpretHeadlessChatRequest(
     const description =
       pageMatch[2]?.trim() ||
       `Interactive ${title} screen created in Headless mode.`;
-    const compName = toComponentName(title);
+    const compName = `Page${toComponentName(title)}`;
     actions.push({
       type: 'create_page',
       title,
