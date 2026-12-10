@@ -1,0 +1,9 @@
+import {useEffect,useState} from 'react';
+type Status={configured:boolean,status:string,output:string,exitCode:number|null};
+export function SwarmWorkerPanel({adminToken}:{adminToken:string}) {
+ const [status,setStatus]=useState<Status|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ async function request(action?:string){const r=await fetch('/api/swarm-worker'+(action?'/'+action:''),{method:action?'POST':'GET',headers:{Authorization:'Bearer '+adminToken}});const data=await r.json();if(!r.ok)throw Error(data.error||'Worker request failed');setStatus(data);}
+ useEffect(()=>{if(!adminToken)return;let active=true;const refresh=()=>request().catch(e=>{if(active)setError(String(e.message));});refresh();const id=setInterval(refresh,2000);return()=>{active=false;clearInterval(id);};},[adminToken]);
+ async function act(action:string){setBusy(true);setError('');try{await request(action);}catch(e){setError(String(e));}finally{setBusy(false);}}
+ return <section className="rounded-xl border border-slate-500/30 p-4 my-4"><h2 className="text-lg font-semibold">Autonomous swarm worker</h2><p className="text-sm">Local trusted project queue · no LLM required</p><p role="status">{status?.configured?status.status:'Host configuration required'}</p><div className="flex gap-3 my-3"><button className="rounded bg-emerald-700 text-white px-4 py-2 disabled:opacity-50" disabled={busy||!status?.configured||['running','stopping'].includes(status.status)} onClick={()=>act('start')}>Start queued tasks</button><button className="rounded bg-red-700 text-white px-4 py-2 disabled:opacity-50" disabled={busy||status?.status!=='running'} onClick={()=>act('stop')}>Stop</button></div>{error&&<p role="alert">{error}</p>}<pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{status?.output}</pre></section>;
+}
