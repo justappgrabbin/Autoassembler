@@ -156,9 +156,11 @@ const SECTION_LABELS: Record<ActiveSection, string> = {
   settings: 'Settings & MCP',
 };
 
+const STANDALONE_ANDROID = import.meta.env.VITE_STANDALONE_ANDROID === 'true';
+
 const DEFAULT_RUNTIME_SETTINGS: AppRuntimeSettings = {
-  runtimeMode: 'llm',
-  autoSyncMcpWorkspace: true,
+  runtimeMode: STANDALONE_ANDROID ? 'headless' : 'llm',
+  autoSyncMcpWorkspace: !STANDALONE_ANDROID,
   defaultMaxCycles: 4,
   defaultVerifyMode: 'auto',
 };
