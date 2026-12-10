@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {describeCoordinateMapping,mapScreenshotPoint} from './server/screenCoordinates.mjs';
+const s={width:360,height:800}, d={width:1080,height:2400};
+assert.deepEqual(mapScreenshotPoint({x:100,y:200},s,d),{x:300,y:600});
+assert.deepEqual(mapScreenshotPoint({x:200,y:100},{width:800,height:360},d),{x:600,y:300});
+assert.deepEqual(mapScreenshotPoint({x:50,y:25},{width:100,height:100},d,{x:100,y:200,width:200,height:400}),{x:200,y:300});
+assert.deepEqual(mapScreenshotPoint({x:359.9,y:799.9},s,d),{x:1079,y:2399});
+assert.throws(()=>mapScreenshotPoint({x:360,y:0},s,d));
+assert.throws(()=>mapScreenshotPoint({x:0,y:0},s,{width:0,height:0}));
+assert.throws(()=>mapScreenshotPoint({x:0,y:0},s,d,{x:1000,y:0,width:200,height:100}));
+assert.match(describeCoordinateMapping(s,d),/multiply its x by 3/);
+assert.match(describeCoordinateMapping(s,s),/coordinates match/);
+console.log('9 coordinate checks passed');
