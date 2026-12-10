@@ -1,3 +1,4 @@
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
@@ -8,6 +9,12 @@ import {
   type User,
 } from 'firebase/auth';
 import bundledFirebaseConfig from '../../firebase-applet-config.json';
+
+export type DriveUser = Pick<User, 'displayName' | 'email'>;
+
+const googleDriveAuth = registerPlugin<{ authorize(): Promise<{ accessToken: string }> }>('GoogleDriveAuth');
+const useNativeDriveAuth = () => import.meta.env.VITE_STANDALONE_ANDROID === 'true' &&
+  Capacitor.getPlatform() === 'android';
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive.readonly',
@@ -53,7 +60,7 @@ let provider: GoogleAuthProvider | null = null;
 
 try {
   const resolvedConfig = resolveFirebaseConfig();
-  if (resolvedConfig) {
+  if (resolvedConfig && !useNativeDriveAuth()) {
     app = getApps().length > 0 ? getApp() : initializeApp(resolvedConfig);
     auth = getAuth(app);
     provider = new GoogleAuthProvider();
@@ -71,7 +78,7 @@ try {
   provider = null;
 }
 
-export const isGoogleDriveAuthConfigured = (): boolean => Boolean(auth && provider);
+export const isGoogleDriveAuthConfigured = (): boolean => Boolean(useNativeDriveAuth() || (auth && provider));
 
 // Track sign-in flow state and cache OAuth access token strictly in memory.
 let isSigningIn = false;
@@ -100,7 +107,22 @@ export const initAuth = (
   });
 };
 
-export const googleSignIn = async (): Promise<{ user: User; accessToken: string }> => {
+export const googleSignIn = async (): Promise<{ user: DriveUser; accessToken: string }> => {
+  if (useNativeDriveAuth()) {
+    const { accessToken } = await googleDriveAuth.authorize();
+    const profileResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }).catch(() => null);
+    const profile = (profileResponse?.ok ? await profileResponse.json().catch(() => ({})) : {}) as {
+      name?: string;
+      email?: string;
+    };
+    cachedAccessToken = accessToken;
+    return {
+      user: { displayName: profile.name ?? profile.email ?? 'Google Drive', email: profile.email ?? null },
+      accessToken,
+    };
+  }
   if (!auth || !provider) {
     throw new Error(
       'Google Drive sign-in is disabled or unconfigured in this self-hosted instance. Use local file/ZIP upload or configure VITE_FIREBASE_* environment variables.'
