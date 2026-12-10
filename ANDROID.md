@@ -31,7 +31,9 @@ multiple edits to one file. If any step fails, the batch is discarded. An
 applied batch can be reverted with **Undo** in Change Requests.
 
 Use `preview edit files` with the same JSON array to see a line preview without
-applying anything. To insert text at a file boundary, use `operation: "append"`
+applying anything. When the workspace has a suggested app layout, this also
+opens the proposed app in Live Preview. React page previews use the existing
+renderer and may need internet access. To insert text at a file boundary, use `operation: "append"`
 or `operation: "prepend"` alongside `file` and `to`. Include any needed newline
 in `to`. A Change Requests batch that removes files asks for confirmation and
 lists the files first.
