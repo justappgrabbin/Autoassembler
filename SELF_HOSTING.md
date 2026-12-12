@@ -54,7 +54,6 @@ Point your domain DNS `A`/`AAAA` record to your server, bind AutoMind to `HOST=1
 | `GEMINI_API_KEY` | *(optional)* | Only needed for With-LLM Chat/Translation/Synthesis; leave blank for 100% Headless (Zero-LLM) mode |
 | `TRUST_PROXY` | `1` | Reverse-proxy hop count (`1` for Caddy/Nginx/Cloudflare Tunnel, `false` if direct) |
 | `CORS_ALLOWED_ORIGINS` | *(empty)* | Optional comma-separated list of explicit browser origins allowed on `/api/*` |
-| `VITE_DISABLE_GOOGLE_DRIVE` | `false` | Set `true` before `npm run build` for fully air-gapped builds without Google Drive sign-in |
 
 ---
 

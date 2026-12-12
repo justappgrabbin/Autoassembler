@@ -1469,7 +1469,6 @@ export const SettingsMcpView: React.FC<SettingsMcpViewProps> = ({
                     'GEMINI_API_KEY=',
                     `APP_URL=https://${domain}`,
                     'CORS_ALLOWED_ORIGINS=',
-                    'VITE_DISABLE_GOOGLE_DRIVE=false',
                     '',
                   ].join('\n')
                 );
